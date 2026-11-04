@@ -976,6 +976,10 @@ private final class ScriptedEngine: FileSystemEngine, @unchecked Sendable {
         note("remove")
     }
 
+    func rmdir(_ inode: Inode, named name: String, from parent: Inode) async throws {
+        note("rmdir")
+    }
+
     func readlink(_ inode: Inode) async throws -> String {
         note("readlink")
         return "target"

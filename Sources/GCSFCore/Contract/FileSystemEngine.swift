@@ -98,6 +98,7 @@ public protocol FileSystemEngine: Sendable {
         replacing: Inode?
     ) async throws -> EngineItem
     func remove(_ inode: Inode, named name: String, from parent: Inode) async throws
+    func rmdir(_ inode: Inode, named name: String, from parent: Inode) async throws
     func readlink(_ inode: Inode) async throws -> String
     func read(_ inode: Inode, at offset: Int64, length: Int) async throws -> Data
     func write(_ inode: Inode, bytes: Data, at offset: Int64) async throws -> Int

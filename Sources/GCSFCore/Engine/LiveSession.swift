@@ -159,6 +159,10 @@ private actor SessionFront: FileSystemEngine {
         try await ready().remove(inode, named: name, from: parent)
     }
 
+    func rmdir(_ inode: Inode, named name: String, from parent: Inode) async throws {
+        try await ready().rmdir(inode, named: name, from: parent)
+    }
+
     func readlink(_ inode: Inode) async throws -> String {
         try await ready().readlink(inode)
     }

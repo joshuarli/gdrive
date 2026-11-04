@@ -15,11 +15,16 @@ let package = Package(
     ],
     products: [
         .library(name: "GCSFCore", targets: ["GCSFCore"]),
+        .library(name: "GCSFFUSE", targets: ["GCSFFUSE"]),
         .library(name: "GCSFLegacyFSKit", targets: ["GCSFLegacyFSKit"]),
         .executable(name: "gcsf", targets: ["gcsf-cli"]),
+        .executable(name: "gcsf-fuse-fixture", targets: ["gcsf-fuse-fixture"]),
         .library(name: "GCSFTestSupport", targets: ["GCSFTestSupport"]),
     ],
     targets: [
+        .systemLibrary(name: "CFuse3", pkgConfig: "fuse3"),
+        .target(name: "CFuseBridge", dependencies: ["CFuse3"]),
+        .target(name: "GCSFFUSE", dependencies: ["GCSFCore", "CFuseBridge", "CFuse3"], swiftSettings: strict),
         .target(
             name: "GCSFCore",
             swiftSettings: strict,
@@ -36,6 +41,12 @@ let package = Package(
             name: "gcsf-cli",
             dependencies: ["GCSFCore", "GCSFLegacyFSKit"],
             exclude: ["gcsf-cli.entitlements"],
+            swiftSettings: strict
+        ),
+        .executableTarget(
+            name: "gcsf-fuse-fixture",
+            dependencies: ["GCSFCore", "GCSFFUSE", "GCSFTestSupport"],
+            path: "tests/fuse/server",
             swiftSettings: strict
         ),
         .target(
