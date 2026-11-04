@@ -7,6 +7,10 @@ public enum LiveSession {
         }
     }
 
+    public static func validate(session: String, container: URL, tokens: any RefreshTokenStore) async throws {
+        _ = try await productionContext(session: session, container: container, tokens: tokens)
+    }
+
     public static func make(
         session: String,
         container: URL,
@@ -19,23 +23,29 @@ public enum LiveSession {
     }
 
     private static func openProduction(session: String, container: URL, tokens: any RefreshTokenStore) async throws -> GCSFEngine {
-        let settings = try loadSettings(container)
-        try await requireToken(session: session, tokens: tokens)
-        guard let document = settings.clientSecret, !document.isEmpty else {
-            throw POSIXError(.ENXIO)
-        }
-        let client: OAuthClient
-        do {
-            client = try OAuthClient(document: document)
-        } catch {
-            throw POSIXError(.ENXIO)
-        }
+        let (settings, client) = try await productionContext(session: session, container: container, tokens: tokens)
         let manager = TokenManager(client: client, tokenEndpoint: OAuthDrive.tokenEndpoint, tokens: tokens)
         let backend = DriveClient(bearerToken: "", refresh: {
             let access = try await manager.refresh(session: session)
             return access.accessToken
         })
         return try await assemble(container: container, settings: settings, backend: backend)
+    }
+
+    private static func productionContext(
+        session: String,
+        container: URL,
+        tokens: any RefreshTokenStore
+    ) async throws -> (DriveSettings, OAuthClient) {
+        let settings = try loadSettings(container)
+        try await requireToken(session: session, tokens: tokens)
+        guard let document = settings.clientSecret, !document.isEmpty else {
+            throw POSIXError(.ENXIO)
+        }
+        guard let client = try? OAuthClient(document: document) else {
+            throw POSIXError(.ENXIO)
+        }
+        return (settings, client)
     }
 
     private static func loadSettings(_ container: URL) throws -> DriveSettings {

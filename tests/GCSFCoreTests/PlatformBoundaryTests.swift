@@ -47,6 +47,20 @@ import Testing
     }
 
 
+    @Test func productionValidationRequiresAStoredToken() async throws {
+        let container = FileManager.default.temporaryDirectory.appending(path: "gcsf-validate-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: container) }
+        try DriveSettingsStore.save(
+            DriveSettings(clientSecret: "{\"installed\":{\"client_id\":\"cid\",\"client_secret\":\"secret\"}}"),
+            container: container
+        )
+        await #expect(throws: POSIXError(.ENXIO)) {
+            try await LiveSession.validate(session: "primary", container: container, tokens: MissingSessionTokens())
+        }
+        try await LiveSession.validate(session: "primary", container: container, tokens: SessionTokens())
+    }
+
+
     @Test func commandListUsesTheSuppliedStateDirectory() throws {
         let container = FileManager.default.temporaryDirectory.appending(path: "gcsf-commands-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: container) }

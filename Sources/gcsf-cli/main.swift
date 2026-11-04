@@ -1,4 +1,3 @@
-import AppKit
 import Foundation
 import GCSFCore
 import GCSFFUSE
@@ -29,6 +28,13 @@ extension GCSFCommandEnvironment {
         return GCSFCommandEnvironment(
             container: container,
             mountVolume: { session, mountpoint in
+                try waitForAsync {
+                    do {
+                        try await LiveSession.validate(session: session, container: container, tokens: tokens)
+                    } catch let error as POSIXError where error.code == .ENXIO {
+                        throw SessionNotReady(session: session)
+                    }
+                }
                 let engine = LiveSession.production(session: session, container: container, tokens: tokens)
                 try FUSEMount(engine: engine).run(at: mountpoint)
                 try waitForAsync {
@@ -37,14 +43,23 @@ extension GCSFCommandEnvironment {
             },
             unmount: CLIUnmount.run,
             openBrowser: { url in
-                await MainActor.run {
-                    _ = NSWorkspace.shared.open(url)
-                }
+                let process = Process()
+                process.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+                process.arguments = [url.absoluteString]
+                try? process.run()
             },
             tokenEndpoint: OAuthDrive.tokenEndpoint,
             tokens: tokens,
             legacyConfigDirectory: home.appending(path: ".config/gcsf", directoryHint: .isDirectory)
         )
+    }
+}
+
+private struct SessionNotReady: LocalizedError {
+    let session: String
+
+    var errorDescription: String? {
+        "session \(session) is not ready; run gcsf login \(session)"
     }
 }
 

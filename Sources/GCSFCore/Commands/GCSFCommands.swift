@@ -553,6 +553,9 @@ public enum GCSFCommandLine {
         if error is SessionCommandError {
             return "missing session"
         }
+        if let error = error as? LocalizedError, let description = error.errorDescription {
+            return description
+        }
         return "failed"
     }
 }
