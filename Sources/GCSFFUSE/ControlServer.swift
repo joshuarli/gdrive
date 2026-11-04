@@ -66,6 +66,9 @@ public final class ControlServer: @unchecked Sendable {
 
     private func handle(_ client: Int32) {
         defer { close(client) }
+        var limit = timeval(tv_sec: 30, tv_usec: 0)
+        setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &limit, socklen_t(MemoryLayout<timeval>.size))
+        setsockopt(client, SOL_SOCKET, SO_SNDTIMEO, &limit, socklen_t(MemoryLayout<timeval>.size))
         var buffer = [UInt8](repeating: 0, count: 4096)
         let count = Darwin.read(client, &buffer, buffer.count)
         guard count > 0 else { return }
