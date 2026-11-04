@@ -1,5 +1,6 @@
 import Foundation
 import GCSFCore
+import GCSFLegacyFSKit
 
 @main
 struct GCSFCLI {

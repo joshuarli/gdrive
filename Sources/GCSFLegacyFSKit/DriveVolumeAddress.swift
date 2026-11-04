@@ -1,3 +1,4 @@
+import GCSFCore
 import Foundation
 
 public enum DriveVolumeAddress: Sendable {

@@ -5,6 +5,7 @@ import ObjectiveC
 import Synchronization
 import Testing
 @testable import GCSFCore
+@testable import GCSFLegacyFSKit
 
 @Suite struct FSKitAdapterTests {
     @Test func loadResourceReturnsOneNamedVolumePerSession() async throws {

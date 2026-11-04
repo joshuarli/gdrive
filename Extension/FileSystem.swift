@@ -2,6 +2,7 @@ import ExtensionFoundation
 import Foundation
 import FSKit
 import GCSFCore
+import GCSFLegacyFSKit
 
 @main
 struct GCSFExtensionMain: UnaryFileSystemExtension {

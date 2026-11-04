@@ -1,3 +1,4 @@
+import GCSFCore
 import Foundation
 
 public struct SessionMountLedger: Sendable {

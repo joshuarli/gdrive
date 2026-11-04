@@ -1,3 +1,4 @@
+import GCSFCore
 import Synchronization
 
 final class OnceReply<Value>: @unchecked Sendable {

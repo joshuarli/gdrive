@@ -8,7 +8,7 @@
 
 /* Begin PBXBuildFile section */
 		A10000000000000000000011 /* GCSFExtension.appex in Embed ExtensionKit Extensions */ = {isa = PBXBuildFile; fileRef = A10000000000000000000005 /* GCSFExtension.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
-		A10000000000000000000022 /* GCSFCore in Frameworks */ = {isa = PBXBuildFile; productRef = A10000000000000000000021 /* GCSFCore */; };
+		A10000000000000000000022 /* GCSFLegacyFSKit in Frameworks */ = {isa = PBXBuildFile; productRef = A10000000000000000000021 /* GCSFLegacyFSKit */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -90,7 +90,7 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				A10000000000000000000022 /* GCSFCore in Frameworks */,
+				A10000000000000000000022 /* GCSFLegacyFSKit in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -157,7 +157,7 @@
 			);
 			name = GCSFExtension;
 			packageProductDependencies = (
-				A10000000000000000000021 /* GCSFCore */,
+				A10000000000000000000021 /* GCSFLegacyFSKit */,
 			);
 			productName = GCSFExtension;
 			productReference = A10000000000000000000005 /* GCSFExtension.appex */;
@@ -211,10 +211,10 @@
 /* End XCLocalSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
-		A10000000000000000000021 /* GCSFCore */ = {
+		A10000000000000000000021 /* GCSFLegacyFSKit */ = {
 			isa = XCSwiftPackageProductDependency;
 			package = A10000000000000000000020 /* XCLocalSwiftPackageReference "." */;
-			productName = GCSFCore;
+			productName = GCSFLegacyFSKit;
 		};
 /* End XCSwiftPackageProductDependency section */
 

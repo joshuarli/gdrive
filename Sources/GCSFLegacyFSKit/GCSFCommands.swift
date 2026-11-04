@@ -1,3 +1,4 @@
+import GCSFCore
 import AppKit
 import Foundation
 import FSKit
