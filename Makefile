@@ -22,7 +22,7 @@ doctor:
 test:
 	swift test
 
-sign:
+sign: build
 	codesign --force --sign "$(SIGN_IDENTITY)" --identifier com.joshuarli.gcsf.cli .build/debug/gcsf
 
 install: release
