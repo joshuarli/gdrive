@@ -3,9 +3,9 @@
 ## Status
 
 - Goal: a macOS FUSE filesystem ready for owner review without a paid Apple team. Linux implementation and verification are deferred.
-- Baseline revision: `7eb4339`. No implementation slices accepted, red, or parked.
-- Planning verdict: not ready. The macFUSE FSKit mount and the required `fsync` contract are unproven on this Mac.
-- Next: provide the macFUSE FSKit environment, then run M1 and M1a. This document grants no execution authority.
+- Baseline revision: `7eb4339`. No implementation slices accepted. The one-off M1 mount experiment passed; the M1a durability experiment failed.
+- Verdict: not ready. macFUSE FSKit mounting works here, but the required `fsync` contract is unproven and the tested approaches are unsafe.
+- Next: choose a way to resolve the durability and backend incompatibility before starting the port. This document grants no execution authority.
 
 ## Charter
 
@@ -36,6 +36,8 @@ Treat a correctness or data-loss issue encountered in the affected path as in sc
 - The existing release CLI is 2,275,528 bytes. The release CLI has an ad-hoc linker signature and no embedded entitlements. `FSClient.mountSingleVolume` returned `Operation not permitted` in the owner's invocation. The error text alone does not prove the exact denial. The checked-in release disables host signing.
 - `TMPDIR="$PWD/.work/tmp" /usr/bin/time -p swift test --filter EngineTests/journaledWriteUploadsOnlyOnSynchronize` passed: 1 test, 5.75 s wall, 3.18 s user, 4.25 s system; existing build artifacts were reused. This is loop context, not a performance gate.
 - That test exercises the real engine and fake Drive: a write leaves a journal row and old remote bytes until `synchronize`, which uploads the new bytes. This proves the existing journal distinction at the engine boundary, not that a FUSE mount or crash recovery is safe. The foundation that an unsigned local executable mounts through macFUSE remains **unproven**.
+- On 2026-11-03, macFUSE 5.5.0 with libfuse3 3.18.3 mounted an ad-hoc-signed, unentitled low-level probe through FSKit. A known file read correctly, a missing file returned `ENOENT`, and unmount succeeded with SIP enabled. The committed M1 harness remains to be built.
+- A fake asynchronous upload probe accepted a write while upload remained pending. The application observed successful `fsync` and `close`; the `fsync` callback never fired and the `flush` callback returned `EIO` twice. A second probe waited for a simulated upload before replying to `write`. The waiting and successful retry worked, and simulated failure returned `EIO` from `write`, but a subsequent `fsync` succeeded. On retrying different bytes, data from the failed write appeared in the simulated remote. Killing the daemon during a blocked write left the application blocked for at least 10 seconds until the disposable mount was forcibly unmounted. These observations do not prove every possible adapter is impossible. They fail M1a and rule out accepting these probes as a solution.
 - `make smoke`, `make mount`, `make umount`, and `make test-live` are intentionally parked. A native signed mount and the user-facing integration script have not been verified.
 
 ## Sequence
