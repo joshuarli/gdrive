@@ -8,7 +8,7 @@ The extension needs `com.apple.developer.fskit.fsmodule` and the CLI needs `com.
 
 The shared container is `~/Library/Group Containers/group.com.joshuarli.gcsf`. `RuntimeBoundary` defines the filenames for configuration, metadata index, writeback journal, staging directory, and cache directory. Refresh tokens are generic-password items in the data-protection keychain, keyed by session name. `make clean` does not remove the container or keychain items.
 
-The caller supplies the state directory to `LiveSession.production` and `GCSFCommandEnvironment`; the legacy extension and CLI pass their group container. The extension opens the index and journal when it opens a live session. A missing configuration or refresh token fails with `ENXIO`. The production session does not attach the disk cache or start a change-feed loop.
+The caller supplies the state directory to `LiveSession.production` and `GCSFCommandEnvironment`; the legacy extension and CLI pass their group container. A live session identifies the Drive root before opening its index and journal. It refuses a state directory bound to another root, or an unbound index that already contains user files. A missing configuration or refresh token fails with `ENXIO`. The production session does not attach the disk cache or start a change-feed loop.
 
 ## Writeback
 

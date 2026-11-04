@@ -59,7 +59,20 @@ public enum LiveSession {
         backend: any DriveBackend
     ) async throws -> GCSFEngine {
         try FileManager.default.createDirectory(at: container, withIntermediateDirectories: true)
+        let identity = try await backend.about()
+        guard !identity.rootFolderID.rawValue.isEmpty else { throw POSIXError(.EIO) }
         let store = try SQLiteMetadataStore(path: ContainerFiles.index(container).path)
+        guard var root = try await store.record(inode: Inode(rawValue: 1)) else { throw POSIXError(.EIO) }
+        if let storedRoot = root.driveID {
+            guard storedRoot == identity.rootFolderID else { throw POSIXError(.ESTALE) }
+        } else {
+            let children = try await store.children(of: root.inode)
+            guard children.allSatisfy({ $0.inode.rawValue == 2 || $0.inode.rawValue == 3 }) else {
+                throw POSIXError(.ESTALE)
+            }
+            root.driveID = identity.rootFolderID
+            try await store.update(root)
+        }
         let staging = ContainerFiles.staged(container)
         let journal = try SQLiteWritebackJournal(
             path: ContainerFiles.journal(container).path,
