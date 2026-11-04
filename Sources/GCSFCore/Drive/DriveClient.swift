@@ -16,7 +16,7 @@ public enum DriveClientError: Error, Equatable, Sendable {
 public actor DriveClient: DriveBackend {
     public static let productionBaseURL = URL(string: "https://www.googleapis.com")!
 
-    private static let fileFields = "id,name,mimeType,parents,size,headRevision,headRevisionId,md5Checksum,sha1Checksum,sha256Checksum,owners(emailAddress),webViewLink,trashed,createdTime,modifiedTime"
+    private static let fileFields = "id,name,mimeType,parents,size,headRevisionId,md5Checksum,sha1Checksum,sha256Checksum,owners(emailAddress),webViewLink,trashed,createdTime,modifiedTime"
 
     private let baseURL: URL
     private nonisolated let session: URLSession

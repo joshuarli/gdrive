@@ -4,13 +4,16 @@ import Testing
 
 @testable import GCSFCore
 
-private let fileFieldMask = "id,name,mimeType,parents,size,headRevision,headRevisionId,md5Checksum,sha1Checksum,sha256Checksum,owners(emailAddress),webViewLink,trashed,createdTime,modifiedTime"
+private let fileFieldMask = "id,name,mimeType,parents,size,headRevisionId,md5Checksum,sha1Checksum,sha256Checksum,owners(emailAddress),webViewLink,trashed,createdTime,modifiedTime"
 
 struct DriveClientTests {
     @Test func paginationReturnsOnePageUntilTheCallerPassesTheToken() async throws {
         let recorder = RequestLog()
         let server = try FixtureServer { request in
             recorder.add(request)
+            guard request.query["fields"] == "nextPageToken,files(\(fileFieldMask))" else {
+                return FixtureResponse(status: 400)
+            }
             if request.query["pageToken"] == nil {
                 return FixtureResponse(status: 200, body: pageBody(token: "next"))
             }
