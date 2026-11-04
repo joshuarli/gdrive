@@ -3,7 +3,7 @@ DD := /Users/josh/d/gcsf/.work/tmp/f1-dd
 INSTALL := /Users/josh/d/gcsf/.work/tmp/f1-install
 export TMPDIR
 
-.PHONY: all build release doctor test smoke install mount umount test-live clean
+.PHONY: all build release doctor test smoke install mount umount test-live sign clean
 
 all: build
 
@@ -31,6 +31,9 @@ doctor:
 test:
 	swift test
 
+sign:
+	codesign --force --sign "GCSF Local Signing" --identifier com.joshuarli.gcsf.cli .build/debug/gcsf
+
 smoke:
 	@echo "smoke is parked" >&2
 	@exit 1
@@ -38,6 +41,7 @@ smoke:
 install: release
 	mkdir -p "$(INSTALL)"
 	cp "$(CURDIR)/.build/release/gcsf" "$(INSTALL)/gcsf"
+	codesign --force --sign "GCSF Local Signing" --identifier com.joshuarli.gcsf.cli "$(INSTALL)/gcsf"
 	rm -rf "$(INSTALL)/GCSFHost.app"
 	cp -R "$(DD)/Build/Products/Release/GCSFHost.app" "$(INSTALL)/GCSFHost.app"
 
