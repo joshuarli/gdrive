@@ -1,104 +1,15 @@
-# GCSF Integration Tests
+# Testing GCSF
 
-Comprehensive end-to-end tests that validate all common filesystem operations on a mounted GCSF instance.
+`make test` runs the Swift tests, including the engine against FakeDrive and the Drive client against HTTP fixtures. These tests do not exercise a signed FSKit mount.
 
-## Prerequisites
+## Test a mounted filesystem
 
-The script is a shell reference. It expects a filesystem that is already mounted at the path you pass. The native build is `make`. The Rust sources, including the old `cargo` login and mount commands, are on the tag `legacy-rust`.
+The integration script modifies files on the mounted Drive. Use an isolated account or folder and an already mounted volume:
 
-## Running the Tests
-
-```bash
-cd tests/integration
-./test_filesystem_operations.sh --accept-risk ~/gcsf_test_mount
+```sh
+tests/integration/test_filesystem_operations.sh --accept-risk /path/to/mount
 ```
 
-## What Gets Tested
+The script creates a `gcsf_ops_test_*` directory, exercises file operations, metadata, and a 64 MiB sequential read, then attempts to remove the directory. Check the mount for leftover test data if cleanup fails. The sequential-read test guards against copying the entire cached file on each read.
 
-The test suite includes **16 test categories** covering all typical filesystem operations:
-
-1. **File Creation** - touch, echo, printf, heredoc
-2. **File Writing** - overwrite, append, multiple writes
-3. **File Reading** - cat, head, tail, wc, grep
-4. **File Moving & Renaming** - mv within/across directories
-5. **File Deletion** - single files, wildcards, selective deletion
-6. **Directory Operations** - mkdir, nested dirs, rmdir, rm -rf
-7. **Large Files** - 1MB and 10MB file handling
-8. **Special Characters** - spaces, dots, parentheses in filenames
-9. **Content Integrity** - ASCII, Unicode, binary data preservation
-10. **Concurrent Operations** - parallel file creation
-11. **Copy Operations** - cp, cp -r for files and directories
-12. **Duplicate Handling - Same Directory** - unique files don't get suffixes
-13. **Same Filename, Different Directories** - files in different dirs don't get suffixes
-14. **Nested Directories** - same filename in nested paths behaves correctly
-15. **Large File Sequential Read** - a cached 64MiB file reads back intact and fast, including after a partial overwrite
-16. **Drive Metadata Extended Attributes** - `user.gcsf.*` checksums match the uploaded content and follow overwrites; id, MIME type, owner, web link and revision are well-formed
-
-## Expected Output
-
-```
-================================================
-  GCSF Comprehensive Filesystem Operations Test
-================================================
-
-=== TEST 1: Basic file creation ===
-✓ PASS: Empty file created with touch
-✓ PASS: File created with echo redirect
-✓ PASS: Echo redirect content
-...
-
-=== TEST 14: Same filename in nested directories ===
-✓ PASS: data.txt in a/b/c
-✓ PASS: data.txt in a/b/d
-✓ PASS: data.txt in x/y/z
-...
-
-================================================
-  Test Summary
-================================================
-Tests run:    16
-Tests passed: 60
-Tests failed: 0
-Pass rate:    100%
-
-✓✓✓ All tests passed! GCSF is working correctly ✓✓✓
-```
-
-## Troubleshooting
-
-### "Mount point does not exist"
-```bash
-mkdir -p ~/gcsf_test_mount
-```
-
-### "Permission denied"
-```bash
-chmod +x ./test_filesystem_operations.sh
-```
-
-### "Authentication failed"
-
-Re-authenticate the session that owns the mount. The old `cargo` login commands are on the tag `legacy-rust`.
-
-### Tests fail with "file does not exist"
-- Verify mount is active: `mount | grep gcsf`
-
-### Mount is slow or unresponsive
-- Check network connection
-- Enable debug logging: set `debug = true` in config
-- Check Google Drive API quota/rate limits
-
-## Cleanup
-
-The test script automatically cleans up on exit. If cleanup fails:
-
-```bash
-rm -rf ~/gcsf_test_mount/gcsf_ops_test_*
-```
-
-## Notes
-
-- Tests run in an isolated directory with timestamp to avoid conflicts
-- All tests continue even if some fail
-- Total runtime: typically <10 minutes depending on network speed
-- The `--accept-risk` flag is required as tests modify your Google Drive
+A signed mount has not been verified. `make smoke` and `make test-live` currently exit with a parked message.

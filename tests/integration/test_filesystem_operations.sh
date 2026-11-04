@@ -1,40 +1,18 @@
 #!/bin/bash
-#
-# Comprehensive GCSF Filesystem Operations Test Suite
-#
-# Tests all common filesystem operations that a typical user would perform:
-# - Creating files and directories
-# - Writing to files (new, overwrite, append)
-# - Reading from files
-# - Moving and renaming files
-# - Deleting files and directories
-# - Validating file contents and metadata
-# - Edge cases and error conditions
-#
-# REQUIREMENTS:
-# - gcsf must be mounted at the specified mount point
-# - The test directory should start empty
-#
-# USAGE:
-#   ./test_filesystem_operations.sh <mount_point>
-#
 
 set -euo pipefail
 
-# Colors for output
 RED='\033[0;31m'
 GREEN='\033[0;32m'
 YELLOW='\033[1;33m'
 BLUE='\033[0;34m'
 CYAN='\033[0;36m'
-NC='\033[0m' # No Color
+NC='\033[0m'
 
-# Test counters
 TESTS_RUN=0
 TESTS_PASSED=0
 TESTS_FAILED=0
 
-# Check for safety flag
 ACCEPT_RISK=false
 MOUNT_POINT=""
 
@@ -50,14 +28,12 @@ for arg in "$@"; do
     esac
 done
 
-# Check arguments
 if [ -z "$MOUNT_POINT" ]; then
     echo "Usage: $0 [--accept-risk] <mount_point>"
     echo "Example: $0 --accept-risk ~/gcsf_mount"
     exit 1
 fi
 
-# Safety check - require explicit confirmation
 if [ "$ACCEPT_RISK" = false ]; then
     echo -e "${YELLOW}╔═══════════════════════════════════════════════════════════════╗${NC}"
     echo -e "${YELLOW}║${NC}  ${RED}⚠ WARNING: This test will modify your Google Drive${NC}          ${YELLOW}║${NC}"
@@ -81,7 +57,6 @@ if [ "$ACCEPT_RISK" = false ]; then
     exit 1
 fi
 
-# Validate mount point exists
 if [ ! -d "$MOUNT_POINT" ]; then
     echo -e "${RED}ERROR: Mount point '$MOUNT_POINT' does not exist${NC}"
     exit 1
@@ -98,10 +73,8 @@ assert_mount_active() {
 
 assert_mount_active
 
-# Create test directory with timestamp
 TEST_DIR="$MOUNT_POINT/gcsf_ops_test_$(date +%s)"
 
-# Cleanup function
 cleanup() {
     echo ""
     echo -e "${BLUE}=== Cleanup ===${NC}"
@@ -113,7 +86,6 @@ cleanup() {
 
 trap cleanup EXIT
 
-# Logging functions
 log_test() {
     echo ""
     echo -e "${BLUE}=== TEST $1: $2 ===${NC}"
@@ -134,13 +106,11 @@ log_info() {
     echo -e "${CYAN}ℹ${NC} $1"
 }
 
-# Wait for filesystem sync
 wait_for_sync() {
     sleep 0.2
     assert_mount_active
 }
 
-# Assertion helpers
 assert_file_exists() {
     local filepath="$1"
     local description="$2"
@@ -247,36 +217,29 @@ assert_file_size_greater() {
     fi
 }
 
-#############################################################################
-# TEST 1: Basic File Creation
-#############################################################################
 test_file_creation() {
     log_test "1" "Basic file creation"
 
     local test_dir="$TEST_DIR/test1"
     mkdir -p "$test_dir"
 
-    # Method 1: touch
     log_info "Creating empty file with touch"
     touch "$test_dir/empty.txt"
     wait_for_sync
     assert_file_exists "$test_dir/empty.txt" "Empty file created with touch"
 
-    # Method 2: echo redirect
     log_info "Creating file with echo redirect"
     echo "Hello, World!" > "$test_dir/hello.txt"
     wait_for_sync
     assert_file_exists "$test_dir/hello.txt" "File created with echo redirect"
     assert_content_equals "$test_dir/hello.txt" "Hello, World!" "Echo redirect content"
 
-    # Method 3: printf
     log_info "Creating file with printf"
     printf "Line 1\nLine 2\nLine 3\n" > "$test_dir/multiline.txt"
     wait_for_sync
     assert_file_exists "$test_dir/multiline.txt" "File created with printf"
     assert_content_contains "$test_dir/multiline.txt" "Line 2" "Multiline content"
 
-    # Method 4: cat with heredoc
     log_info "Creating file with cat heredoc"
     cat > "$test_dir/heredoc.txt" << 'EOF'
 This is a heredoc
@@ -288,34 +251,27 @@ EOF
     assert_content_contains "$test_dir/heredoc.txt" "special characters" "Heredoc content"
 }
 
-#############################################################################
-# TEST 2: Writing to Files
-#############################################################################
 test_file_writing() {
     log_test "2" "Writing to files (overwrite and append)"
 
     local test_dir="$TEST_DIR/test2"
     mkdir -p "$test_dir"
 
-    # Create initial file
     echo "Initial content" > "$test_dir/data.txt"
     wait_for_sync
     assert_content_equals "$test_dir/data.txt" "Initial content" "Initial file content"
 
-    # Overwrite
     log_info "Overwriting file"
     echo "Overwritten content" > "$test_dir/data.txt"
     wait_for_sync
     assert_content_equals "$test_dir/data.txt" "Overwritten content" "Overwritten content"
 
-    # Append
     log_info "Appending to file"
     echo "Appended line" >> "$test_dir/data.txt"
     wait_for_sync
     assert_content_contains "$test_dir/data.txt" "Overwritten content" "Original content still present"
     assert_content_contains "$test_dir/data.txt" "Appended line" "Appended content present"
 
-    # Multiple appends
     log_info "Multiple appends"
     echo "Line 2" >> "$test_dir/data.txt"
     echo "Line 3" >> "$test_dir/data.txt"
@@ -329,16 +285,12 @@ test_file_writing() {
     fi
 }
 
-#############################################################################
-# TEST 3: Reading from Files
-#############################################################################
 test_file_reading() {
     log_test "3" "Reading from files"
 
     local test_dir="$TEST_DIR/test3"
     mkdir -p "$test_dir"
 
-    # Create test file
     cat > "$test_dir/test.txt" << 'EOF'
 Line 1
 Line 2
@@ -348,7 +300,6 @@ Line 5
 EOF
     wait_for_sync
 
-    # cat
     log_info "Reading entire file with cat"
     if cat "$test_dir/test.txt" | grep -q "Line 3"; then
         log_pass "cat successfully read file"
@@ -356,7 +307,6 @@ EOF
         log_fail "cat did not read file correctly"
     fi
 
-    # head
     log_info "Reading first lines with head"
     local first_line
     first_line=$(head -n 1 "$test_dir/test.txt")
@@ -366,7 +316,6 @@ EOF
         log_fail "head -n 1 failed (got: '$first_line')"
     fi
 
-    # tail
     log_info "Reading last lines with tail"
     local last_line
     last_line=$(tail -n 1 "$test_dir/test.txt")
@@ -376,7 +325,6 @@ EOF
         log_fail "tail -n 1 failed (got: '$last_line')"
     fi
 
-    # wc
     log_info "Counting lines with wc"
     local line_count
     line_count=$(wc -l < "$test_dir/test.txt")
@@ -386,7 +334,6 @@ EOF
         log_fail "wc -l failed (got: $line_count)"
     fi
 
-    # grep
     log_info "Searching with grep"
     if grep -q "Line 3" "$test_dir/test.txt"; then
         log_pass "grep found 'Line 3'"
@@ -395,9 +342,6 @@ EOF
     fi
 }
 
-#############################################################################
-# TEST 4: File Moving and Renaming
-#############################################################################
 test_file_moving() {
     log_test "4" "Moving and renaming files"
 
@@ -405,11 +349,9 @@ test_file_moving() {
     mkdir -p "$test_dir/source"
     mkdir -p "$test_dir/dest"
 
-    # Create source file
     echo "movable content" > "$test_dir/source/original.txt"
     wait_for_sync
 
-    # Rename within same directory
     log_info "Renaming file in same directory"
     mv "$test_dir/source/original.txt" "$test_dir/source/renamed.txt"
     wait_for_sync
@@ -417,7 +359,6 @@ test_file_moving() {
     assert_file_exists "$test_dir/source/renamed.txt" "Renamed file exists"
     assert_content_equals "$test_dir/source/renamed.txt" "movable content" "Content preserved after rename"
 
-    # Move to different directory
     log_info "Moving file to different directory"
     mv "$test_dir/source/renamed.txt" "$test_dir/dest/moved.txt"
     wait_for_sync
@@ -425,7 +366,6 @@ test_file_moving() {
     assert_file_exists "$test_dir/dest/moved.txt" "File exists in destination"
     assert_content_equals "$test_dir/dest/moved.txt" "movable content" "Content preserved after move"
 
-    # Move and rename simultaneously
     log_info "Move and rename simultaneously"
     echo "combo content" > "$test_dir/source/file1.txt"
     wait_for_sync
@@ -436,16 +376,12 @@ test_file_moving() {
     assert_content_equals "$test_dir/dest/file2.txt" "combo content" "Content preserved"
 }
 
-#############################################################################
-# TEST 5: File Deletion
-#############################################################################
 test_file_deletion() {
     log_test "5" "Deleting files"
 
     local test_dir="$TEST_DIR/test5"
     mkdir -p "$test_dir"
 
-    # Create and delete single file
     log_info "Creating and deleting single file"
     echo "temporary" > "$test_dir/temp.txt"
     wait_for_sync
@@ -455,7 +391,6 @@ test_file_deletion() {
     wait_for_sync
     assert_file_not_exists "$test_dir/temp.txt" "File deleted"
 
-    # Create multiple files and delete selectively
     log_info "Selective deletion"
     echo "keep" > "$test_dir/keep1.txt"
     echo "keep" > "$test_dir/keep2.txt"
@@ -469,7 +404,6 @@ test_file_deletion() {
     assert_file_exists "$test_dir/keep2.txt" "Keep2 still exists"
     assert_file_not_exists "$test_dir/delete.txt" "Delete file removed"
 
-    # Delete with wildcard
     log_info "Deleting with wildcard pattern"
     echo "x" > "$test_dir/remove1.txt"
     echo "x" > "$test_dir/remove2.txt"
@@ -484,33 +418,26 @@ test_file_deletion() {
     assert_file_not_exists "$test_dir/remove3.txt" "Wildcard deleted file 3"
 }
 
-#############################################################################
-# TEST 6: Directory Operations
-#############################################################################
 test_directory_operations() {
     log_test "6" "Directory operations"
 
     local test_dir="$TEST_DIR/test6"
     mkdir -p "$test_dir"
 
-    # Create single directory
     log_info "Creating directory with mkdir"
     mkdir "$test_dir/dir1"
     wait_for_sync
     assert_dir_exists "$test_dir/dir1" "Directory created"
 
-    # Create nested directories
     log_info "Creating nested directories with mkdir -p"
     mkdir -p "$test_dir/a/b/c/d"
     wait_for_sync
     assert_dir_exists "$test_dir/a/b/c/d" "Nested directories created"
 
-    # Create file in nested directory
     echo "nested" > "$test_dir/a/b/c/d/file.txt"
     wait_for_sync
     assert_file_exists "$test_dir/a/b/c/d/file.txt" "File in nested directory"
 
-    # List directory contents
     log_info "Listing directory contents"
     touch "$test_dir/dir1/file1.txt"
     touch "$test_dir/dir1/file2.txt"
@@ -524,7 +451,6 @@ test_directory_operations() {
         log_fail "Expected 2 files, got $file_count"
     fi
 
-    # Remove empty directory
     log_info "Removing empty directory"
     mkdir "$test_dir/empty"
     wait_for_sync
@@ -536,7 +462,6 @@ test_directory_operations() {
         log_fail "Empty directory still exists"
     fi
 
-    # Remove directory with contents
     log_info "Removing directory tree with rm -rf"
     mkdir -p "$test_dir/tree/sub1/sub2"
     echo "x" > "$test_dir/tree/file.txt"
@@ -552,30 +477,24 @@ test_directory_operations() {
     fi
 }
 
-#############################################################################
-# TEST 7: Large Files
-#############################################################################
 test_large_files() {
     log_test "7" "Large file handling"
 
     local test_dir="$TEST_DIR/test7"
     mkdir -p "$test_dir"
 
-    # Create 1MB file
     log_info "Creating 1MB file"
     dd if=/dev/zero of="$test_dir/1mb.dat" bs=1024 count=1024 2>/dev/null
     wait_for_sync
     assert_file_exists "$test_dir/1mb.dat" "1MB file created"
     assert_file_size_greater "$test_dir/1mb.dat" 1000000 "1MB file has correct size"
 
-    # Create 10MB file
     log_info "Creating 10MB file"
     dd if=/dev/zero of="$test_dir/10mb.dat" bs=1024 count=10240 2>/dev/null
     wait_for_sync
     assert_file_exists "$test_dir/10mb.dat" "10MB file created"
     assert_file_size_greater "$test_dir/10mb.dat" 10000000 "10MB file has correct size"
 
-    # Read from large file
     log_info "Reading from large file"
     if head -c 100 "$test_dir/10mb.dat" > /dev/null 2>&1; then
         log_pass "Can read from large file"
@@ -583,7 +502,6 @@ test_large_files() {
         log_fail "Cannot read from large file"
     fi
 
-    # Copy large file
     log_info "Copying large file"
     cp "$test_dir/1mb.dat" "$test_dir/1mb_copy.dat"
     wait_for_sync
@@ -591,67 +509,53 @@ test_large_files() {
     assert_file_size_greater "$test_dir/1mb_copy.dat" 1000000 "Copied file has correct size"
 }
 
-#############################################################################
-# TEST 8: Special Characters in Filenames
-#############################################################################
 test_special_characters() {
     log_test "8" "Special characters in filenames"
 
     local test_dir="$TEST_DIR/test8"
     mkdir -p "$test_dir"
 
-    # Spaces
     log_info "Testing spaces in filename"
     echo "content" > "$test_dir/file with spaces.txt"
     wait_for_sync
     assert_file_exists "$test_dir/file with spaces.txt" "File with spaces"
     assert_content_equals "$test_dir/file with spaces.txt" "content" "Content of file with spaces"
 
-    # Dashes and underscores
     log_info "Testing dashes and underscores"
     echo "content" > "$test_dir/file-with_dashes.txt"
     wait_for_sync
     assert_file_exists "$test_dir/file-with_dashes.txt" "File with dashes/underscores"
 
-    # Dots
     log_info "Testing multiple dots"
     echo "content" > "$test_dir/file.name.with.dots.txt"
     wait_for_sync
     assert_file_exists "$test_dir/file.name.with.dots.txt" "File with multiple dots"
 
-    # Numbers
     log_info "Testing numbers in filename"
     echo "content" > "$test_dir/file123.txt"
     wait_for_sync
     assert_file_exists "$test_dir/file123.txt" "File with numbers"
 
-    # Parentheses
     log_info "Testing parentheses"
     echo "content" > "$test_dir/file (1).txt"
     wait_for_sync
     assert_file_exists "$test_dir/file (1).txt" "File with parentheses"
 }
 
-#############################################################################
-# TEST 9: File Content Integrity
-#############################################################################
 test_content_integrity() {
     log_test "9" "File content integrity"
 
     local test_dir="$TEST_DIR/test9"
     mkdir -p "$test_dir"
 
-    # Write known content
     log_info "Writing known content"
     local expected="The quick brown fox jumps over the lazy dog. 0123456789 !@#$%^&*()"
     echo "$expected" > "$test_dir/integrity.txt"
     wait_for_sync
 
-    # Read back and verify
     log_info "Verifying content integrity"
     assert_content_equals "$test_dir/integrity.txt" "$expected" "Content integrity preserved"
 
-    # Unicode characters (if supported)
     log_info "Testing Unicode content"
     echo "Hello 世界 🌍" > "$test_dir/unicode.txt"
     wait_for_sync
@@ -661,7 +565,6 @@ test_content_integrity() {
         log_fail "Unicode content not preserved"
     fi
 
-    # Binary-like content
     log_info "Testing binary-like content"
     printf '\x00\x01\x02\xFF' > "$test_dir/binary.dat"
     wait_for_sync
@@ -674,33 +577,25 @@ test_content_integrity() {
     fi
 }
 
-#############################################################################
-# TEST 10: Concurrent Operations
-#############################################################################
 test_concurrent_operations() {
     log_test "10" "Concurrent file operations"
 
     local test_dir="$TEST_DIR/test10"
     mkdir -p "$test_dir"
 
-    # Create multiple files in quick succession
     log_info "Creating multiple files concurrently"
     for i in {1..10}; do
         (echo "file$i" > "$test_dir/concurrent$i.txt" && sync) &
     done
-    wait  # Wait for all background processes to complete
+    wait
 
-    # Force filesystem sync
     sync
 
-    # Give FUSE/Drive more time to propagate concurrent writes
     log_info "Waiting for concurrent writes to propagate"
     sleep 3
 
-    # Additional check: verify files are visible
     sleep 1
 
-    # Verify all files were created
     local created_count
     created_count=$(ls "$test_dir"/concurrent*.txt 2>/dev/null | wc -l)
     if [ "$created_count" -eq 10 ]; then
@@ -709,12 +604,10 @@ test_concurrent_operations() {
         log_fail "Expected 10 files, found $created_count"
     fi
 
-    # Verify content of concurrent files with retry logic
     log_info "Verifying concurrent file contents"
     local content_ok=0
     local failed_files=""
 
-    # Retry up to 3 times with 1 second delay between attempts
     for attempt in {1..3}; do
         content_ok=0
         failed_files=""
@@ -733,12 +626,10 @@ test_concurrent_operations() {
             fi
         done
 
-        # If all files are correct, break out of retry loop
         if [ "$content_ok" -eq 10 ]; then
             break
         fi
 
-        # If not the last attempt, wait and retry
         if [ "$attempt" -lt 3 ]; then
             log_info "Retry $attempt: Only $content_ok/10 correct, waiting 1s before retry"
             sleep 1
@@ -754,9 +645,6 @@ test_concurrent_operations() {
     fi
 }
 
-#############################################################################
-# TEST 11: Copy Operations
-#############################################################################
 test_copy_operations() {
     log_test "11" "File copy operations"
 
@@ -764,11 +652,9 @@ test_copy_operations() {
     mkdir -p "$test_dir/source"
     mkdir -p "$test_dir/dest"
 
-    # Create source file
     echo "original content" > "$test_dir/source/original.txt"
     wait_for_sync
 
-    # Simple copy
     log_info "Simple file copy with cp"
     cp "$test_dir/source/original.txt" "$test_dir/dest/copy.txt"
     wait_for_sync
@@ -777,7 +663,6 @@ test_copy_operations() {
     assert_file_exists "$test_dir/dest/copy.txt" "Copy created"
     assert_content_equals "$test_dir/dest/copy.txt" "original content" "Copy content matches"
 
-    # Copy and modify
     log_info "Modifying copy doesn't affect original"
     echo "modified content" > "$test_dir/dest/copy.txt"
     wait_for_sync
@@ -785,7 +670,6 @@ test_copy_operations() {
     assert_content_equals "$test_dir/source/original.txt" "original content" "Original unchanged"
     assert_content_equals "$test_dir/dest/copy.txt" "modified content" "Copy modified"
 
-    # Copy directory
     log_info "Copying directory recursively"
     mkdir -p "$test_dir/source/subdir"
     echo "sub content" > "$test_dir/source/subdir/file.txt"
@@ -799,9 +683,6 @@ test_copy_operations() {
     assert_content_equals "$test_dir/dest/source_copy/subdir/file.txt" "sub content" "Subdirectory file content"
 }
 
-#############################################################################
-# TEST 12: Duplicate File Handling - Same Directory
-#############################################################################
 test_duplicate_same_directory() {
     log_test "12" "Duplicate file handling in same directory"
 
@@ -812,7 +693,6 @@ test_duplicate_same_directory() {
     echo "content1" > "$test_dir/photo.jpg"
     wait_for_sync
 
-    # Verify single file exists without suffix
     assert_file_exists "$test_dir/photo.jpg" "Single file exists without suffix"
     assert_file_not_exists "$test_dir/photo.jpg.1" "No .1 suffix for unique file"
     assert_content_equals "$test_dir/photo.jpg" "content1" "File content correct"
@@ -821,9 +701,6 @@ test_duplicate_same_directory() {
     log_info "This test validates that unique files don't get suffixes incorrectly"
 }
 
-#############################################################################
-# TEST 13: Same Filename in Different Directories
-#############################################################################
 test_same_name_different_dirs() {
     log_test "13" "Same filename in different directories (no suffixes)"
 
@@ -839,22 +716,16 @@ test_same_name_different_dirs() {
     echo "content_dir2" > "$test_dir/dir2/photo.jpg"
     wait_for_sync
 
-    # Files in different directories should NOT have suffixes
     assert_file_exists "$test_dir/dir1/photo.jpg" "File in dir1 exists without suffix"
     assert_file_exists "$test_dir/dir2/photo.jpg" "File in dir2 exists without suffix"
 
-    # Verify NO suffixed versions exist
     assert_file_not_exists "$test_dir/dir1/photo.jpg.1" "No .1 suffix in dir1"
     assert_file_not_exists "$test_dir/dir2/photo.jpg.1" "No .1 suffix in dir2"
 
-    # Verify contents are independent
     assert_content_equals "$test_dir/dir1/photo.jpg" "content_dir1" "Dir1 content correct"
     assert_content_equals "$test_dir/dir2/photo.jpg" "content_dir2" "Dir2 content correct"
 }
 
-#############################################################################
-# TEST 14: Nested Directories with Same Filenames
-#############################################################################
 test_nested_same_names() {
     log_test "14" "Same filename in nested directories"
 
@@ -863,35 +734,25 @@ test_nested_same_names() {
     mkdir -p "$test_dir/a/b/d"
     mkdir -p "$test_dir/x/y/z"
 
-    # Create files with same name in different nested directories
     log_info "Creating 'data.txt' in multiple nested paths"
     echo "content_abc" > "$test_dir/a/b/c/data.txt"
     echo "content_abd" > "$test_dir/a/b/d/data.txt"
     echo "content_xyz" > "$test_dir/x/y/z/data.txt"
     wait_for_sync
 
-    # All should exist without suffixes (different parent directories)
     assert_file_exists "$test_dir/a/b/c/data.txt" "data.txt in a/b/c"
     assert_file_exists "$test_dir/a/b/d/data.txt" "data.txt in a/b/d"
     assert_file_exists "$test_dir/x/y/z/data.txt" "data.txt in x/y/z"
 
-    # Verify no suffixes
     assert_file_not_exists "$test_dir/a/b/c/data.txt.1" "No suffix in a/b/c"
     assert_file_not_exists "$test_dir/a/b/d/data.txt.1" "No suffix in a/b/d"
     assert_file_not_exists "$test_dir/x/y/z/data.txt.1" "No suffix in x/y/z"
 
-    # Verify independent contents
     assert_content_equals "$test_dir/a/b/c/data.txt" "content_abc" "Content in a/b/c"
     assert_content_equals "$test_dir/a/b/d/data.txt" "content_abd" "Content in a/b/d"
     assert_content_equals "$test_dir/x/y/z/data.txt" "content_xyz" "Content in x/y/z"
 }
 
-#############################################################################
-# TEST 15: Sequential Read Throughput of a Cached Large File
-#############################################################################
-# Regression test: every read() used to copy the entire cached file, so reading
-# a file sequentially in kernel-sized chunks was quadratic in its size (a 3GB
-# file read at ~120kB/s). A cached read must cost O(chunk), not O(file).
 test_large_file_sequential_read() {
     log_test "15" "Sequential read throughput of a cached large file"
 
@@ -899,7 +760,6 @@ test_large_file_sequential_read() {
     mkdir -p "$test_dir"
 
     local size_mib=64
-    # With the bug, this read takes tens of seconds; when fixed, well under one.
     local max_seconds=5
 
     local local_copy
@@ -912,7 +772,6 @@ test_large_file_sequential_read() {
     cp "$local_copy" "$test_dir/random.dat"
     wait_for_sync
 
-    # The first read may download the file from Drive; it must not be timed.
     log_info "Warming the cache and verifying content"
     local actual_sum
     actual_sum=$(shasum -a 256 < "$test_dir/random.dat" | cut -d' ' -f1)
@@ -922,8 +781,6 @@ test_large_file_sequential_read() {
         log_fail "Large file content differs after upload"
     fi
 
-    # GCSF does not set FOPEN_KEEP_CACHE, so this re-open bypasses the kernel
-    # page cache and every chunk is served by GCSF from its own cache.
     log_info "Timing sequential read in 128KiB chunks"
     local start_ns end_ns elapsed_ms
     start_ns=$(date +%s%N)
@@ -936,7 +793,6 @@ test_large_file_sequential_read() {
         log_fail "Sequential read of ${size_mib}MiB took ${elapsed_ms}ms (limit ${max_seconds}s)"
     fi
 
-    # A partial overwrite must be visible on subsequent reads of the large file.
     log_info "Overwriting bytes in the middle of the large file"
     local patch_offset=$((size_mib * 1024 * 1024 / 2 + 3))
     printf 'PATCHED' | dd of="$local_copy" bs=1 seek="$patch_offset" conv=notrunc 2>/dev/null
@@ -953,17 +809,10 @@ test_large_file_sequential_read() {
     rm -f "$local_copy"
 }
 
-#############################################################################
-# TEST 16: Drive Metadata Exposed as Extended Attributes
-#############################################################################
-# Prints the value of extended attribute $2 of file $1, or fails if it is absent.
 read_xattr() {
     xattr -p "$2" "$1" 2>/dev/null
 }
 
-# Asserts that extended attribute $2 of file $1 matches the extended regex $3.
-# Drive may omit a field from an upload response; it then appears once a
-# change sync (triggered by listing the directory) delivers the metadata.
 assert_xattr_matches() {
     local filepath="$1"
     local name="$2"
@@ -987,12 +836,10 @@ assert_xattr_matches() {
     return 1
 }
 
-# Asserts that extended attribute $2 of file $1 equals $3 exactly.
 assert_xattr_equals() {
     assert_xattr_matches "$1" "$2" "^$3\$" "$4"
 }
 
-# Asserts that extended attribute $2 of file $1 is set and differs from $3.
 assert_xattr_differs() {
     local actual=""
     for attempt in {1..6}; do
@@ -1008,7 +855,6 @@ assert_xattr_differs() {
     return 1
 }
 
-# Asserts that file $1 has no extended attribute $2.
 assert_xattr_absent() {
     if read_xattr "$1" "$2" >/dev/null; then
         log_fail "$3"
@@ -1071,9 +917,6 @@ test_drive_xattrs() {
     rm -f "$local_copy"
 }
 
-#############################################################################
-# Main Execution
-#############################################################################
 main() {
     echo -e "${BLUE}================================================${NC}"
     echo -e "${BLUE}  GCSF Comprehensive Filesystem Operations Test${NC}"
@@ -1083,10 +926,8 @@ main() {
     echo "Test directory: $TEST_DIR"
     echo ""
 
-    # Create main test directory
     mkdir -p "$TEST_DIR"
 
-    # Run all tests
     test_file_creation || true
     test_file_writing || true
     test_file_reading || true
@@ -1104,7 +945,6 @@ main() {
     test_large_file_sequential_read || true
     test_drive_xattrs || true
 
-    # Print summary
     echo ""
     echo -e "${BLUE}================================================${NC}"
     echo -e "${BLUE}  Test Summary${NC}"
@@ -1128,5 +968,4 @@ main() {
     fi
 }
 
-# Run main function
 main
