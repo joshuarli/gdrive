@@ -332,6 +332,7 @@ public actor GCSFEngine: FileSystemEngine {
             if let driveID = occupant.driveID {
                 try await drive.deleteFile(id: driveID)
             }
+            try await discardJournal(for: occupant.inode)
             try await store.remove(inode: occupant.inode)
             contents[occupant.inode.rawValue] = nil
             symlinkTargets[occupant.inode.rawValue] = nil
@@ -601,6 +602,7 @@ public actor GCSFEngine: FileSystemEngine {
             }
             try await store.update(trashed)
         }
+        try await discardJournal(for: inode)
         contents[inode.rawValue] = nil
         symlinkTargets[inode.rawValue] = nil
     }
@@ -921,6 +923,16 @@ public actor GCSFEngine: FileSystemEngine {
 
     private func journalID(_ inode: Inode) -> JournalID {
         JournalID(rawValue: String(inode.rawValue))
+    }
+
+    private func discardJournal(for inode: Inode) async throws {
+        guard let journal else { return }
+        let id = journalID(inode)
+        guard try await journal.record(id: id) != nil else { return }
+        try await journal.remove(id: id)
+        if let stagedDirectory {
+            try? FileManager.default.removeItem(at: stagedDirectory.appending(path: stagedName(inode)))
+        }
     }
 
     private func stagedName(_ inode: Inode) -> String {

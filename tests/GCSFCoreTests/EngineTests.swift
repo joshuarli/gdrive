@@ -466,8 +466,42 @@ import GCSFTestSupport
         #expect(try await harness.drive.getFile(id: id).id == id)
     }
 
-    @Test func changedHeadWritesAConflictCopy() async throws {
+    @Test func replacementRenameDiscardsTheReplacedJournal() async throws {
         let harness = try await JournalHarness.open()
+        let source = try await harness.engine.create(named: "source", kind: .file, in: Harness.root)
+        let victim = try await harness.engine.create(named: "victim", kind: .file, in: Harness.root)
+        #expect(try await harness.engine.write(source.inode, bytes: Data("source".utf8), at: 0) == 6)
+        #expect(try await harness.engine.write(victim.inode, bytes: Data("victim".utf8), at: 0) == 6)
+        let victimID = JournalID(rawValue: String(victim.inode.rawValue))
+        #expect(try await harness.journal.record(id: victimID) != nil)
+        _ = try await harness.engine.rename(
+            source.inode,
+            fromParent: Harness.root,
+            fromName: "source",
+            toParent: Harness.root,
+            toName: "victim",
+            replacing: victim.inode
+        )
+        #expect(try await harness.journal.record(id: victimID) == nil)
+        #expect(try await harness.store.record(inode: victim.inode) == nil)
+        try await harness.engine.synchronize()
+        #expect(try await harness.journal.records().isEmpty)
+        #expect(try await harness.engine.read(source.inode, at: 0, length: 6) == Data("source".utf8))
+    }
+
+    @Test func removalDiscardsTheJournal() async throws {
+        let harness = try await JournalHarness.open(skipTrash: true)
+        let file = try await harness.engine.create(named: "gone", kind: .file, in: Harness.root)
+        #expect(try await harness.engine.write(file.inode, bytes: Data("gone".utf8), at: 0) == 4)
+        #expect(try await harness.journal.record(id: JournalID(rawValue: String(file.inode.rawValue))) != nil)
+        try await harness.engine.remove(file.inode, named: "gone", from: Harness.root)
+        #expect(try await harness.journal.record(id: JournalID(rawValue: String(file.inode.rawValue))) == nil)
+        #expect(try await harness.store.record(inode: file.inode) == nil)
+        try await harness.engine.synchronize()
+        #expect(try await harness.journal.records().isEmpty)
+    }
+
+    @Test func changedHeadWritesAConflictCopy() async throws {        let harness = try await JournalHarness.open()
         let file = try await harness.engine.create(named: "Report", kind: .file, in: Harness.root)
         let id = try #require(try await harness.store.record(inode: file.inode)?.driveID)
         #expect(try await harness.engine.write(file.inode, bytes: Data("one".utf8), at: 0) == 3)
@@ -737,7 +771,7 @@ private struct JournalHarness {
     let journal: SQLiteWritebackJournal
     let staging: URL
 
-    static func open(readOnly: Bool = false) async throws -> JournalHarness {
+    static func open(readOnly: Bool = false, skipTrash: Bool = false) async throws -> JournalHarness {
         let directory = try sessionContainer("journal")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let store = try SQLiteMetadataStore(path: directory.appending(path: "index.sqlite").path)
@@ -755,7 +789,7 @@ private struct JournalHarness {
         let engine = GCSFEngine(
             store: store,
             drive: drive,
-            configuration: Harness.configuration(readOnly: readOnly),
+            configuration: Harness.configuration(readOnly: readOnly, skipTrash: skipTrash),
             journal: journal,
             stagedDirectory: staging
         )
