@@ -41,7 +41,7 @@ gcsf sync
 gcsf umount -s default
 ```
 
-`gcsf status` reports pending, committed, conflicted, and failed uploads. `gcsf sync` waits for the writes accepted before it started and exits nonzero while a failed or conflicted upload remains. Unmounting also synchronizes pending writes. A busy unmount may need `umount -f`.
+`gcsf status` reports pending, committed, conflicted, and failed uploads. `gcsf sync` waits for the writes accepted before it started and exits nonzero while a failed or conflicted upload remains. Unmounting also synchronizes pending writes. A busy unmount may need `umount -f`; a forced unmount still synchronizes pending writes before the CLI exits.
 
 `fsync` and `close` can succeed while an upload is still pending; neither promises remote completion. Use `gcsf sync` when you need Drive to acknowledge the data.
 
@@ -59,17 +59,17 @@ Google Docs, Sheets, Slides, Drawings, and Sites are read-only. When a remote re
 - `status: not mounted` — no mounted process is serving the control socket. Start `gcsf mount`.
 - `umount: no stored URL for <session>` — this CLI did not start that mount, or its ledger entry is gone. Unmount by path with `/sbin/umount` or `diskutil unmount`.
 - Repeated keychain prompts — sign the binary with the same identity each time (`make sign` or `make install`).
-- `Operation not supported` for chmod, hard links, FIFOs, or extended attributes — the engine does not implement those operations; the mounted adapter returns explicit errors.
+- `Operation not supported` for chmod, hard links, or FIFOs; `Operation not permitted` for unsupported extended-attribute writes — the engine does not implement those operations, and the macFUSE FSKit backend maps an xattr `ENOTSUP` reply to `EPERM`.
 
 ## Testing
 
 ```sh
 make test
 tests/fuse/test_mounted.sh all
-tests/fuse/test_live.sh default "$HOME/Volumes/gcsf-default"
+make test-live SESSION=default MOUNTPOINT="$HOME/Volumes/gcsf-default"
 ```
 
-`test_mounted.sh all` uses a fake Drive for the mounted `basic`, `failure`, `parity`, and `durability` suites and the installed-CLI checks. `test_live.sh` modifies only a uniquely named directory on the owner's Drive and removes it before unmounting. `tests/fuse/test_probe.sh` checks the macFUSE mount foundation.
+`test_mounted.sh all` uses a fake Drive for the mounted `basic`, `failure`, `parity`, and `durability` suites and the installed-CLI checks. `make test-live` signs the debug CLI and runs the live script, which modifies only a uniquely named directory on the owner's Drive and removes it before unmounting. `tests/fuse/test_probe.sh` checks the macFUSE mount foundation.
 
 ## License
 

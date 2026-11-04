@@ -62,7 +62,7 @@ uint32_t gcsf_rename_noreplace(void);
 uint32_t gcsf_setattr_mtime(void);
 uint32_t gcsf_setattr_mtime_now(void);
 uint32_t gcsf_setattr_timestamps(void);
-int gcsf_fuse_run(const char *mountpoint, void *context, gcsf_dispatch dispatch, gcsf_drain drain);
+int gcsf_fuse_run(const char *mountpoint, void *owner, gcsf_dispatch dispatch, gcsf_drain drain, int *loop_status);
 void gcsf_reply_error(void *request, int error);
 void gcsf_reply_attributes(void *request, const gcsf_attributes *attributes);
 void gcsf_reply_entry(void *request, const gcsf_attributes *attributes);

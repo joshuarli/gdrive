@@ -332,7 +332,8 @@ public actor GCSFEngine: FileSystemEngine, SessionControl {
                     name: toName,
                     mimeType: nil,
                     parents: fromParent == toParent ? nil : parentRecord.driveID.map { [$0] },
-                    trashed: trashFlag(from: fromParent, to: toParent, record: source)
+                    trashed: trashFlag(from: fromParent, to: toParent, record: source),
+                    modified: source.modified
                 )
             )
         }

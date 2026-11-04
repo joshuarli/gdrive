@@ -82,23 +82,26 @@ try:
     assert not ledger.exists() or 'fake' not in ledger.read_text()
 
     container.mkdir(parents=True, exist_ok=True)
-    serve_once(container / 'control.sock', {
+    server = serve_once(container / 'control.sock', {
         'ok': True,
         'status': {'pending': 2, 'committed': 1, 'conflicted': 0, 'failed': 0, 'lastError': None},
-    }).join(10)
+    })
     expect(['status'], 0, 'pending: 2', 'committed: 1', 'conflicted: 0', 'state: pending')
+    server.join(10)
 
-    serve_once(container / 'control.sock', {
+    server = serve_once(container / 'control.sock', {
         'ok': True,
         'status': {'pending': 0, 'committed': 3, 'conflicted': 0, 'failed': 0, 'lastError': None},
-    }).join(10)
+    })
     expect(['sync'], 0, 'synchronized')
+    server.join(10)
 
-    serve_once(container / 'control.sock', {
+    server = serve_once(container / 'control.sock', {
         'ok': True,
         'status': {'pending': 1, 'committed': 0, 'conflicted': 1, 'failed': 0, 'lastError': None},
-    }).join(10)
+    })
     expect(['sync'], 1, '1 conflicted', stream='err')
+    server.join(10)
 
     install = work / 'install'
     subprocess.run(

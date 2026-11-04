@@ -59,11 +59,15 @@ public final class FUSEMount: @unchecked Sendable {
 
     public func run(at mountpoint: URL) throws {
         guard mountpoint.isFileURL else { throw POSIXError(.EINVAL) }
+        var loopStatus: Int32 = 0
         let result = mountpoint.withUnsafeFileSystemRepresentation { path in
             guard let path else { return Int32(EINVAL) }
-            return gcsf_fuse_run(path, Unmanaged.passUnretained(self).toOpaque(), fuseDispatch, fuseDrain)
+            return gcsf_fuse_run(path, Unmanaged.passUnretained(self).toOpaque(), fuseDispatch, fuseDrain, &loopStatus)
         }
         guard result == 0 else { throw POSIXError(POSIXErrorCode(rawValue: result) ?? .EIO) }
+        if loopStatus != 0 {
+            FileHandle.standardError.write(Data("gcsf mount loop ended with status \(loopStatus)\n".utf8))
+        }
     }
 
     fileprivate func submit(_ request: FUSERequest, _ call: FUSECall) {

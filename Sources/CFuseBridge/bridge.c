@@ -165,7 +165,7 @@ uint32_t gcsf_setattr_timestamps(void) {
     return FUSE_SET_ATTR_ATIME | FUSE_SET_ATTR_ATIME_NOW | FUSE_SET_ATTR_MTIME | FUSE_SET_ATTR_MTIME_NOW;
 }
 
-int gcsf_fuse_run(const char *mountpoint, void *owner, gcsf_dispatch dispatch, gcsf_drain drain) {
+int gcsf_fuse_run(const char *mountpoint, void *owner, gcsf_dispatch dispatch, gcsf_drain drain, int *loop_status) {
     char *options[] = { "gcsf", "-o", "backend=fskit" };
     struct fuse_args args = FUSE_ARGS_INIT(3, options);
     struct context context = { .owner = owner, .dispatch = dispatch };
@@ -195,7 +195,10 @@ int gcsf_fuse_run(const char *mountpoint, void *owner, gcsf_dispatch dispatch, g
     fuse_remove_signal_handlers(session);
     fuse_session_destroy(session);
     fuse_opt_free_args(&args);
-    return result == 0 ? 0 : EIO;
+    if (loop_status) {
+        *loop_status = result;
+    }
+    return 0;
 }
 
 void gcsf_reply_error(void *request, int error) { fuse_reply_err(request, error); }
