@@ -105,11 +105,13 @@ public actor SQLiteWritebackJournal: WritebackJournal {
             throw CancellationError()
         } catch {
             if try hasUnuploadedDirty() {
+                FileHandle.standardError.write(Data("gcsf sync failure: \(error)\n".utf8))
                 throw POSIXError(.EIO)
             }
             throw error
         }
         if try hasUnuploadedDirty() {
+            FileHandle.standardError.write(Data("gcsf sync left dirty bytes\n".utf8))
             throw POSIXError(.EIO)
         }
     }

@@ -484,6 +484,21 @@ struct DriveClientTests {
         #expect(start.query["uploadType"] == "resumable")
         #expect(start.headers["x-upload-content-type"] == "text/plain")
         #expect(start.headers["x-upload-content-length"] == "12")
+
+        _ = try await client.startResumableUpload(
+            ResumableUploadIntent(
+                existingFileID: DriveID(rawValue: "file-1"),
+                metadata: DriveFileCreate(name: "Big", mimeType: "text/plain", parents: [DriveID(rawValue: "root")]),
+                mimeType: "text/plain",
+                totalSize: 12
+            )
+        )
+        let updateStart = recorder.all()[7]
+        #expect(updateStart.method == "PATCH")
+        #expect(updateStart.path == "/upload/drive/v3/files/file-1")
+        let updateStartJSON = try #require(JSONSerialization.jsonObject(with: updateStart.body) as? [String: Any])
+        #expect(updateStartJSON["name"] as? String == "Big")
+        #expect(updateStartJSON["parents"] == nil)
     }
 
     @Test func startResumableUploadReadsTheLocationAndChangesListOnePage() async throws {

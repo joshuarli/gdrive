@@ -199,7 +199,7 @@ public actor DriveClient: DriveBackend {
                 URLQueryItem(name: "fields", value: Self.fileFields),
             ]
         )
-        let body = try jsonData(createFields(intent.metadata))
+        let body = try jsonData(createFields(uploadMetadata(intent.metadata, existing: intent.existingFileID)))
         let (response, _) = try await execute(acceptable: [200, 201]) { token in
             var request = self.jsonRequest(url: target, method: method, token: token, body: body)
             request.setValue(intent.mimeType, forHTTPHeaderField: "X-Upload-Content-Type")
@@ -575,11 +575,19 @@ public actor DriveClient: DriveBackend {
     }
 
     private func createFields(_ metadata: DriveFileCreate) -> [String: Any] {
-        [
+        var fields: [String: Any] = [
             "name": metadata.name,
             "mimeType": metadata.mimeType,
-            "parents": metadata.parents.map(\.rawValue),
         ]
+        if !metadata.parents.isEmpty {
+            fields["parents"] = metadata.parents.map(\.rawValue)
+        }
+        return fields
+    }
+
+    private func uploadMetadata(_ metadata: DriveFileCreate, existing: DriveID?) -> DriveFileCreate {
+        guard existing != nil else { return metadata }
+        return DriveFileCreate(name: metadata.name, mimeType: metadata.mimeType, parents: [])
     }
 
     private func updateFields(_ metadata: DriveFileUpdate) -> [String: Any] {
@@ -607,7 +615,7 @@ public actor DriveClient: DriveBackend {
     }
 
     private func multipartBody(_ intent: MultipartUploadIntent) throws -> (boundary: String, body: Data) {
-        let encoded = try jsonData(createFields(intent.metadata))
+        let encoded = try jsonData(createFields(uploadMetadata(intent.metadata, existing: intent.existingFileID)))
         var boundary = "gcsf_\(UUID().uuidString.replacingOccurrences(of: "-", with: ""))"
         let payload = encoded + intent.body
         if payload.range(of: Data(boundary.utf8)) != nil {

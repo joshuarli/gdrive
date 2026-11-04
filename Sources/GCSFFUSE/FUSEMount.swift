@@ -138,6 +138,7 @@ private actor FUSEState {
         } catch is CancellationError {
             gcsf_reply_error(request.raw, EINTR)
         } catch {
+            FileHandle.standardError.write(Data("gcsf request error: \(error)\n".utf8))
             gcsf_reply_error(request.raw, EIO)
         }
         if acquired { await mutations.release() }
