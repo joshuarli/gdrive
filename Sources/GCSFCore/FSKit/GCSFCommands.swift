@@ -129,19 +129,24 @@ public enum GCSFCommandLine {
     Google blocks the shared Drive client. Create a Desktop client in your own Cloud project.
     The browser opened \(setupPage.absoluteString).
 
-    1. Select a project, or create one. On the page that opened, click Enable for the Google Drive API.
+    1. Select a project in Google Cloud, or create one at https://console.cloud.google.com/projectcreate.
+       Keep that project selected for the following steps. On the page that opened, enable the Google Drive API.
 
     2. Open https://console.cloud.google.com/auth/overview. Click Get started when that button is shown.
 
-    3. Branding. Set the app name to gcsf. Set the user support email to your email. Save.
+    3. Branding: https://console.cloud.google.com/auth/branding
+       Set the app name to gcsf. Set the user support email to your email. Save.
 
-    4. Audience. Choose External. Leave the publishing status on Testing. Under Test users, add the Google account you will sign in with. Save. Do not publish. An unverified published app is blocked again.
+    4. Audience: https://console.cloud.google.com/auth/audience
+       Choose External. Leave the publishing status on Testing. Under Test users, add the Google account you will sign in with. Save. Do not publish. An unverified published app is blocked again.
 
-    5. Data Access. Add a scope and paste this value:
+    5. Data Access: https://console.cloud.google.com/auth/scopes
+       Add a scope and paste this value:
        https://www.googleapis.com/auth/drive
        Save. The scope list hides this scope. Paste it.
 
-    6. Clients. Create a client. Choose the application type Desktop app and give it any name, such as gcsf.
+    6. Clients: https://console.cloud.google.com/auth/clients
+       Create a client. Choose the application type Desktop app and give it any name, such as gcsf.
        You do not need to enter an authorized redirect URI. If Google asks for one, check that you did not select Web application.
        GCSF handles the redirect using a local 127.0.0.1 address. Create the client, then download the JSON file.
 
