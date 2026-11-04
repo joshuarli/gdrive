@@ -86,8 +86,32 @@ private func fuseDrain(_ context: UnsafeMutableRawPointer?) {
     Unmanaged<FUSEMount>.fromOpaque(context).takeUnretainedValue().drain()
 }
 
+private actor MutationGate {
+    private var active = false
+    private var waiting: [CheckedContinuation<Void, Never>] = []
+
+    func acquire() async throws {
+        if !active {
+            active = true
+            return
+        }
+        guard waiting.count < 128 else { throw POSIXError(.EAGAIN) }
+        await withCheckedContinuation { waiting.append($0) }
+    }
+
+    func release() {
+        if waiting.isEmpty {
+            active = false
+        } else {
+            waiting.removeFirst().resume()
+        }
+    }
+}
+
 private actor FUSEState {
     private let engine: any FileSystemEngine
+    private let mutations = MutationGate()
+    private var stagingFailed = false
     private var loaded: Set<Inode> = []
     private var parents: [Inode: Inode] = [Inode(rawValue: 1): Inode(rawValue: 1)]
 
@@ -96,7 +120,13 @@ private actor FUSEState {
     }
 
     func handle(_ request: FUSERequest, _ call: FUSECall) async {
+        var acquired = false
         do {
+            if isMutation(call.operation) {
+                try await mutations.acquire()
+                acquired = true
+                if stagingFailed { throw POSIXError(.EIO) }
+            }
             try await perform(request, call)
         } catch let error as EngineError {
             switch error {
@@ -109,6 +139,18 @@ private actor FUSEState {
             gcsf_reply_error(request.raw, EINTR)
         } catch {
             gcsf_reply_error(request.raw, EIO)
+        }
+        if acquired { await mutations.release() }
+    }
+
+    private func isMutation(_ operation: UInt32) -> Bool {
+        switch operation {
+        case GCSF_WRITE.rawValue, GCSF_CREATE.rawValue, GCSF_MKDIR.rawValue,
+             GCSF_UNLINK.rawValue, GCSF_RMDIR.rawValue, GCSF_RENAME.rawValue,
+             GCSF_SETATTR.rawValue, GCSF_SETXATTR.rawValue, GCSF_REMOVEXATTR.rawValue:
+            true
+        default:
+            false
         }
     }
 
@@ -143,8 +185,13 @@ private actor FUSEState {
                 gcsf_reply_bytes(request.raw, bytes.baseAddress, bytes.count)
             }
         case GCSF_WRITE.rawValue:
-            let written = try await engine.write(inode, bytes: call.bytes, at: call.offset)
-            gcsf_reply_written(request.raw, written)
+            do {
+                let written = try await engine.write(inode, bytes: call.bytes, at: call.offset)
+                gcsf_reply_written(request.raw, written)
+            } catch {
+                stagingFailed = true
+                throw error
+            }
         case GCSF_CREATE.rawValue, GCSF_MKDIR.rawValue:
             guard let name = call.name else { throw POSIXError(.EILSEQ) }
             try await ensureLoaded(inode)
@@ -203,7 +250,10 @@ private actor FUSEState {
             guard call.flags & ~supported == 0 else { throw POSIXError(.ENOTSUP) }
             if call.flags & UInt32(FUSE_SET_ATTR_UID) != 0, call.uid != getuid() { throw POSIXError(.EPERM) }
             if call.flags & UInt32(FUSE_SET_ATTR_GID) != 0, call.gid != getgid() { throw POSIXError(.EPERM) }
-            if call.flags & UInt32(FUSE_SET_ATTR_SIZE) != 0 { try await engine.truncate(inode, to: call.newSize) }
+            if call.flags & UInt32(FUSE_SET_ATTR_SIZE) != 0 {
+                do { try await engine.truncate(inode, to: call.newSize) }
+                catch { stagingFailed = true; throw error }
+            }
             var attributes = try await attributes(inode)
             gcsf_reply_attributes(request.raw, &attributes)
         case GCSF_FLUSH.rawValue, GCSF_FSYNC.rawValue, GCSF_RELEASE.rawValue:

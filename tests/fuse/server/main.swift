@@ -9,12 +9,50 @@ private struct FixtureTokens: RefreshTokenStore {
     func remove(session: String) async throws {}
 }
 
+private struct FixtureEngine: FileSystemEngine {
+    let base: GCSFEngine
+    let failWrite: URL
+
+    func refreshDirectory(_ inode: Inode) async throws { try await base.refreshDirectory(inode) }
+    func lookup(named name: String, in parent: Inode) async throws -> EngineItem { try await base.lookup(named: name, in: parent) }
+    func attributes(_ inode: Inode) async throws -> EngineAttributes { try await base.attributes(inode) }
+    func xattr(named name: String, of inode: Inode) async throws -> Data { try await base.xattr(named: name, of: inode) }
+    func setXattr(named name: String, value: Data?, of inode: Inode) async throws { try await base.setXattr(named: name, value: value, of: inode) }
+    func xattrNames(of inode: Inode) async throws -> [String] { try await base.xattrNames(of: inode) }
+    func enumerate(directory: Inode, startingAt cookie: EngineDirectoryCookie) async throws -> EngineEnumeration {
+        try await base.enumerate(directory: directory, startingAt: cookie)
+    }
+    func create(named name: String, kind: EngineItemKind, in parent: Inode) async throws -> EngineItem {
+        try await base.create(named: name, kind: kind, in: parent)
+    }
+    func rename(_ inode: Inode, fromParent: Inode, fromName: String, toParent: Inode, toName: String, replacing: Inode?) async throws -> EngineItem {
+        try await base.rename(inode, fromParent: fromParent, fromName: fromName, toParent: toParent, toName: toName, replacing: replacing)
+    }
+    func remove(_ inode: Inode, named name: String, from parent: Inode) async throws {
+        try await base.remove(inode, named: name, from: parent)
+    }
+    func rmdir(_ inode: Inode, named name: String, from parent: Inode) async throws {
+        try await base.rmdir(inode, named: name, from: parent)
+    }
+    func readlink(_ inode: Inode) async throws -> String { try await base.readlink(inode) }
+    func read(_ inode: Inode, at offset: Int64, length: Int) async throws -> Data {
+        try await base.read(inode, at: offset, length: length)
+    }
+    func write(_ inode: Inode, bytes: Data, at offset: Int64) async throws -> Int {
+        if FileManager.default.fileExists(atPath: failWrite.path) { throw POSIXError(.EIO) }
+        return try await base.write(inode, bytes: bytes, at: offset)
+    }
+    func truncate(_ inode: Inode, to length: Int64) async throws { try await base.truncate(inode, to: length) }
+    func synchronize() async throws { try await base.synchronize() }
+}
+
 @main
 struct FixtureServer {
     static func main() async throws {
-        guard CommandLine.arguments.count == 3 else { throw POSIXError(.EINVAL) }
+        guard CommandLine.arguments.count == 4 else { throw POSIXError(.EINVAL) }
         let mountpoint = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
         let container = URL(fileURLWithPath: CommandLine.arguments[2], isDirectory: true)
+        let mode = CommandLine.arguments[3]
         let drive = FakeDrive()
         _ = try await drive.multipartUpload(MultipartUploadIntent(
             existingFileID: nil,
@@ -24,8 +62,17 @@ struct FixtureServer {
         ))
         try DriveSettingsStore.save(DriveSettings(), container: container)
         let engine = try await LiveSession.make(session: "fixture", container: container, tokens: FixtureTokens(), backend: drive)
-        try FUSEMount(engine: engine).run(at: mountpoint)
+        let fixture = FixtureEngine(base: engine, failWrite: container.appending(path: "fail-write"))
+        try FUSEMount(engine: fixture).run(at: mountpoint)
         try await engine.synchronize()
+        if mode == "failure" {
+            let files = try await drive.listFiles(query: "'root' in parents", pageToken: nil, pageSize: nil).files
+            guard let original = files.first(where: { $0.name == "existing.txt" }) else { throw POSIXError(.ENOENT) }
+            guard try await drive.downloadContent(id: original.id, range: nil).bytes == Data("hello remote".utf8) else {
+                throw POSIXError(.EIO)
+            }
+            return
+        }
         let files = try await drive.listFiles(query: "trashed = false and 'root' in parents", pageToken: nil, pageSize: nil).files
         guard Set(files.map(\.name)) == Set(["existing.txt", "created.txt"]) else {
             throw POSIXError(.EIO)
