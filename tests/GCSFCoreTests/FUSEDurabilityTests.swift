@@ -386,6 +386,34 @@ import Testing
         #expect(try await backend.downloadContent(id: remote.id, range: nil).bytes == bytes)
     }
 
+    @Test func renameKeepsTheRemoteTimestamp() async throws {
+        let container = try durabilityContainer()
+        defer { try? FileManager.default.removeItem(at: container) }
+        try DriveSettingsStore.save(DriveSettings(), container: container)
+        let backend = FakeDrive()
+        let engine = try await LiveSession.make(
+            session: "durable",
+            container: container,
+            tokens: DurabilityTokens(),
+            backend: backend
+        )
+        let file = try await engine.create(named: "named.txt", kind: .file, in: Inode(rawValue: 1))
+        #expect(try await engine.write(file.inode, bytes: Data("named".utf8), at: 0) == 5)
+        try await engine.synchronize()
+        let date = Date(timeIntervalSince1970: 1_767_225_661)
+        try await engine.setModified(file.inode, to: date)
+        _ = try await engine.rename(
+            file.inode,
+            fromParent: Inode(rawValue: 1),
+            fromName: "named.txt",
+            toParent: Inode(rawValue: 1),
+            toName: "renamed.txt",
+            replacing: nil
+        )
+        let remote = try #require(try await durabilityFiles(backend).first { $0.name == "renamed.txt" })
+        #expect(abs((remote.modified ?? .distantPast).timeIntervalSince(date)) < 0.001)
+    }
+
     @Test func timestampSurvivesReopen() async throws {
         let container = try durabilityContainer()
         defer { try? FileManager.default.removeItem(at: container) }

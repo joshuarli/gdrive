@@ -114,7 +114,7 @@ public actor FakeDrive: DriveBackend {
             trashed: metadata.trashed ?? current.trashed,
             body: bodies[id] ?? Data(),
             created: current.created,
-            modified: metadata.modified,
+            modified: metadata.modified ?? current.modified,
             headRevision: current.headRevision ?? "1",
             webViewLink: current.webViewLink
         )
