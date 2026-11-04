@@ -63,11 +63,13 @@ public struct DriveFileCreate: Sendable, Equatable, Codable {
     public var name: String
     public var mimeType: String
     public var parents: [DriveID]
+    public var modified: Date?
 
-    public init(name: String, mimeType: String, parents: [DriveID]) {
+    public init(name: String, mimeType: String, parents: [DriveID], modified: Date? = nil) {
         self.name = name
         self.mimeType = mimeType
         self.parents = parents
+        self.modified = modified
     }
 }
 

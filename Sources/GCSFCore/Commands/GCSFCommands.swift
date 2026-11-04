@@ -437,7 +437,7 @@ public enum GCSFCommandLine {
         }
         do {
             let status = try environment.status()
-            var out = "pending: \(status.pending)\nconflicted: \(status.conflicted)\nfailed: \(status.failed)\n"
+            var out = "pending: \(status.pending)\ncommitted: \(status.committed)\nconflicted: \(status.conflicted)\nfailed: \(status.failed)\n"
             if let error = status.lastError {
                 out += "last error: \(error)\n"
             }
@@ -453,7 +453,14 @@ public enum GCSFCommandLine {
             return GCSFCommandResult(code: 2, out: "", err: syncUsage)
         }
         do {
-            _ = try environment.sync()
+            let status = try environment.sync()
+            guard status.conflicted == 0, status.failed == 0 else {
+                var err = "sync: \(status.conflicted) conflicted, \(status.failed) failed\n"
+                if let lastError = status.lastError {
+                    err += "last error: \(lastError)\n"
+                }
+                return GCSFCommandResult(code: 1, out: "", err: err)
+            }
             return GCSFCommandResult(code: 0, out: "synchronized\n", err: "")
         } catch {
             return GCSFCommandResult(code: 1, out: "", err: "sync: \(publicMessage(error))\n")

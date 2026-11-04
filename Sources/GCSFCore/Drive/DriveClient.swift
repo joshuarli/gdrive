@@ -582,12 +582,21 @@ public actor DriveClient: DriveBackend {
         if !metadata.parents.isEmpty {
             fields["parents"] = metadata.parents.map(\.rawValue)
         }
+        if let modified = metadata.modified {
+            fields["modifiedTime"] = Self.timestamp(modified)
+        }
         return fields
     }
 
     private func uploadMetadata(_ metadata: DriveFileCreate, existing: DriveID?) -> DriveFileCreate {
         guard existing != nil else { return metadata }
-        return DriveFileCreate(name: metadata.name, mimeType: metadata.mimeType, parents: [])
+        return DriveFileCreate(name: metadata.name, mimeType: metadata.mimeType, parents: [], modified: metadata.modified)
+    }
+
+    private static func timestamp(_ date: Date) -> String {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return formatter.string(from: date)
     }
 
     private func updateFields(_ metadata: DriveFileUpdate) -> [String: Any] {
@@ -605,9 +614,7 @@ public actor DriveClient: DriveBackend {
             fields["trashed"] = trashed
         }
         if let modified = metadata.modified {
-            let formatter = ISO8601DateFormatter()
-            formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-            fields["modifiedTime"] = formatter.string(from: modified)
+            fields["modifiedTime"] = Self.timestamp(modified)
         }
         return fields
     }

@@ -1,8 +1,8 @@
 #!/bin/bash
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
-if [[ ( "${1:-}" != "basic" && "${1:-}" != "failure" ) || "$#" != 1 ]]; then
-    echo "usage: $0 basic|failure" >&2
+if [[ ( "${1:-}" != "basic" && "${1:-}" != "failure" && "${1:-}" != "parity" && "${1:-}" != "durability" ) || "$#" != 1 ]]; then
+    echo "usage: $0 basic|failure|parity|durability" >&2
     exit 2
 fi
 mkdir -p "$root/.work/tmp"
@@ -76,6 +76,108 @@ try:
         finally:
             os.close(fd)
         subprocess.run(['/sbin/umount', '-f', str(mountpoint)], check=True, timeout=15)
+    elif mode == 'parity':
+        assert (mountpoint / 'existing.txt').read_bytes() == b'hello remote'
+        many = sorted(os.listdir(mountpoint / 'many'))
+        assert len(many) == 120, len(many)
+        assert (mountpoint / 'same.txt').exists()
+        assert (mountpoint / 'same.txt.1').exists()
+        assert {(mountpoint / 'same.txt').read_bytes(), (mountpoint / 'same.txt.1').read_bytes()} == {b'first', b'second'}
+        attribute = subprocess.run(['/usr/bin/xattr', '-p', 'user.gcsf.id', str(mountpoint / 'same.txt')], check=True, capture_output=True)
+        assert attribute.stdout.strip()
+        import ctypes
+        library = ctypes.CDLL(None, use_errno=True)
+        library.setxattr.argtypes = [
+            ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p,
+            ctypes.c_size_t, ctypes.c_uint32, ctypes.c_int,
+        ]
+        library.setxattr.restype = ctypes.c_int
+        for name in [b'user.test', b'user.gcsf.id', b'com.apple.test']:
+            ctypes.set_errno(0)
+            result = library.setxattr(os.fsencode(mountpoint / 'same.txt'), name, b'value', 5, 0, 0)
+            assert result == -1 and ctypes.get_errno() == errno.EPERM, (name, ctypes.get_errno())
+        truncated = mountpoint / 'truncate.txt'
+        fd = os.open(truncated, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+        try:
+            assert os.write(fd, b'0123456789') == 10
+        finally:
+            os.close(fd)
+        os.truncate(truncated, 4)
+        assert truncated.read_bytes() == b'0123'
+        os.truncate(truncated, 8)
+        assert truncated.read_bytes() == b'0123' + bytes(4)
+        def write_one(index):
+            path = mountpoint / f'parallel-{index}.txt'
+            body = f'parallel-{index}'.encode()
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+            try:
+                assert os.write(fd, body) == len(body)
+            finally:
+                os.close(fd)
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            list(pool.map(write_one, range(8)))
+        for operation, expected in [
+            (lambda: os.link(mountpoint / 'same.txt', mountpoint / 'hard.txt'), (errno.ENOTSUP, errno.EPERM, errno.ENOSYS)),
+            (lambda: os.mkfifo(mountpoint / 'fifo'), (errno.ENOTSUP, errno.EPERM, errno.ENOSYS)),
+            (lambda: os.chmod(mountpoint / 'same.txt', 0o600), (errno.ENOTSUP,)),
+        ]:
+            try:
+                operation()
+                raise AssertionError('unsupported operation succeeded')
+            except OSError as error:
+                assert error.errno in expected, error.errno
+    elif mode == 'durability':
+        target = mountpoint / 'durable.txt'
+        fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+        try:
+            assert os.write(fd, b'local durable bytes') == len(b'local durable bytes')
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        draft = mountpoint / 'draft.txt'
+        fd = os.open(draft, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+        try:
+            assert os.write(fd, b'first draft') == 11
+        finally:
+            os.close(fd)
+        temporary = mountpoint / 'draft.txt.tmp'
+        fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+        try:
+            assert os.write(fd, b'second draft') == 12
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        os.rename(temporary, draft)
+        assert draft.read_bytes() == b'second draft'
+        first = os.open(target, os.O_RDWR)
+        second = os.open(target, os.O_RDWR)
+        try:
+            assert os.pwrite(first, b'ONE', 0) == 3
+            assert os.pwrite(second, b'TWO', 3) == 3
+        finally:
+            os.close(first)
+            os.close(second)
+        assert target.read_bytes() == b'ONETWOdurable bytes'
+        stamped = mountpoint / 'stamped.txt'
+        fd = os.open(stamped, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+        try:
+            assert os.write(fd, b'stamp') == 5
+        finally:
+            os.close(fd)
+        os.utime(stamped, (1767225661, 1767225661))
+        assert int(stamped.stat().st_mtime) == 1767225661
+        def write_concurrent(index):
+            path = mountpoint / f'concurrent-{index}.txt'
+            body = f'concurrent-{index}'.encode()
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+            try:
+                assert os.write(fd, body) == len(body)
+            finally:
+                os.close(fd)
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            list(pool.map(write_concurrent, range(4)))
     else:
         assert 'existing.txt' in os.listdir(mountpoint)
         assert (mountpoint / 'existing.txt').read_bytes() == b'hello remote'
@@ -109,7 +211,7 @@ try:
         directory.mkdir()
         directory.rmdir()
 
-    if mode == 'basic':
+    if mode != 'failure':
         unmount = subprocess.run(['/usr/sbin/diskutil', 'unmount', str(mountpoint)], capture_output=True, text=True, timeout=15)
         if unmount.returncode:
             holders = subprocess.run(['/usr/sbin/lsof', str(mountpoint)], capture_output=True, text=True, timeout=10)
@@ -121,7 +223,12 @@ try:
     if mounted():
         raise RuntimeError('fixture remains mounted')
     succeeded = True
-    print('failed staging rejects later writes and preserves remote bytes' if mode == 'failure' else 'mounted read, create, write, rename, remove, and fake Drive upload passed')
+    description = {
+        'failure': 'failed staging rejects later writes and preserves remote bytes',
+        'parity': 'mounted xattr errors, truncation, pagination, duplicates, and concurrent writes passed',
+        'durability': 'mounted write, timestamps, multiple handles, replacement rename, concurrent files, and conflict copy passed',
+    }.get(mode, 'mounted read, create, write, rename, remove, and fake Drive upload passed')
+    print(description)
 except BaseException:
     log.flush()
     log.seek(0)

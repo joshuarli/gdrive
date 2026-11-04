@@ -105,7 +105,7 @@ import GCSFCore
         #expect(await backend.storedBytes(id: "doc-1") == Data("XXXXefghij".utf8))
         #expect(await backend.getIDs.isEmpty)
         #expect(await backend.resumableNames.isEmpty)
-        #expect(await backend.resumeOffsets == [0, 4])
+        #expect(await backend.resumeOffsets == [10, 4])
         #expect(await backend.updated.isEmpty)
         #expect(try await opened.journal.records().isEmpty)
         #expect(FileManager.default.fileExists(atPath: stagedFile(directory, "edit").path) == false)
@@ -396,6 +396,15 @@ private actor MemoryDrive: DriveBackend {
         }
         if let completed = stored.completed {
             return ResumableUploadProgress(committedOffset: stored.committed, completedFile: completed, indeterminate: false)
+        }
+        if chunk.bytes.isEmpty, chunk.isLast, chunk.offset == stored.intent.totalSize {
+            guard stored.committed == stored.intent.totalSize else {
+                return ResumableUploadProgress(committedOffset: stored.committed, completedFile: nil, indeterminate: false)
+            }
+            let file = finish(&stored)
+            stored.completed = file
+            sessions[session.uri] = stored
+            return ResumableUploadProgress(committedOffset: stored.committed, completedFile: file, indeterminate: false)
         }
         if chunk.offset < stored.committed {
             return ResumableUploadProgress(committedOffset: stored.committed, completedFile: nil, indeterminate: false)

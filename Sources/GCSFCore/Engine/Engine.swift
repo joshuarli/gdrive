@@ -128,6 +128,7 @@ public actor GCSFEngine: FileSystemEngine, SessionControl {
     private let journal: SQLiteWritebackJournal?
     private let stagedDirectory: URL?
     private var lastSyncError: String?
+    private var committedUploads = 0
     private var contents: [UInt64: Data] = [:]
     private var symlinkTargets: [UInt64: String] = [:]
     private var refreshingDirectories: [Inode: Task<Void, Error>] = [:]
@@ -156,7 +157,13 @@ public actor GCSFEngine: FileSystemEngine, SessionControl {
     }
 
     public func attributes(_ inode: Inode) async throws -> EngineAttributes {
-        let record = try await record(inode)
+        var record = try await record(inode)
+        if let journal,
+           record.durability == .journaled || record.durability == .conflicted,
+           let row = try await journal.record(id: journalID(inode)),
+           let size = try? stagedSize(row.stagedRelativePath) {
+            record.size = size
+        }
         let itemKind = kind(of: record)
         return EngineAttributes(
             inode: record.inode,
@@ -490,15 +497,22 @@ public actor GCSFEngine: FileSystemEngine, SessionControl {
 
     public func synchronize() async throws {
         if let journal {
+            let before = try await backlog(journal)
             do {
                 try await journal.synchronize()
-                lastSyncError = nil
             } catch {
                 lastSyncError = String(describing: error)
+                if let after = try? await backlog(journal) {
+                    committedUploads += Self.committedDelta(from: before, to: after)
+                }
                 if let error = error as? POSIXError {
                     throw EngineError.posix(error.code.rawValue)
                 }
                 throw error
+            }
+            lastSyncError = nil
+            if let after = try? await backlog(journal) {
+                committedUploads += Self.committedDelta(from: before, to: after)
             }
             return
         }
@@ -526,20 +540,37 @@ public actor GCSFEngine: FileSystemEngine, SessionControl {
         var pending = 0
         var conflicted = 0
         if let journal {
-            for row in try await journal.records() {
-                switch row.state {
-                case .staged, .journaled: pending += 1
-                case .conflicted: conflicted += 1
-                case .committed: break
-                }
-            }
+            let counts = try await backlog(journal)
+            pending = counts.pending
+            conflicted = counts.conflicted
         }
         return SessionStatus(
             pending: pending,
+            committed: committedUploads,
             conflicted: conflicted,
             failed: lastSyncError == nil ? 0 : pending,
             lastError: lastSyncError
         )
+    }
+
+    private func backlog(_ journal: SQLiteWritebackJournal) async throws -> (pending: Int, conflicted: Int) {
+        var pending = 0
+        var conflicted = 0
+        for row in try await journal.records() {
+            switch row.state {
+            case .staged, .journaled: pending += 1
+            case .conflicted: conflicted += 1
+            case .committed: break
+            }
+        }
+        return (pending, conflicted)
+    }
+
+    private static func committedDelta(
+        from before: (pending: Int, conflicted: Int),
+        to after: (pending: Int, conflicted: Int)
+    ) -> Int {
+        max(0, before.pending - after.pending - max(0, after.conflicted - before.conflicted))
     }
 
     private func make(
@@ -916,15 +947,16 @@ public actor GCSFEngine: FileSystemEngine, SessionControl {
         guard let row = try await journal.record(id: journalID(record.inode)) else {
             throw EngineError.posix(EIO)
         }
-        guard offset < record.size else {
+        let url = stagedDirectory.appending(path: row.stagedRelativePath)
+        let size = try stagedSize(row.stagedRelativePath)
+        guard offset < size else {
             return Data()
         }
-        let end = min(record.size, offset + Int64(length))
+        let end = min(size, offset + Int64(length))
         let wanted = end - offset
         guard wanted <= Int64(Int.max) else {
             throw EngineError.posix(EOVERFLOW)
         }
-        let url = stagedDirectory.appending(path: row.stagedRelativePath)
         do {
             let handle = try FileHandle(forReadingFrom: url)
             do {

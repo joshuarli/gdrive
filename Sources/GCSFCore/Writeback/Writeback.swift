@@ -146,7 +146,7 @@ public actor SQLiteWritebackJournal: WritebackJournal {
     private func uploadJournaled(_ record: JournalRecord) async throws {
         let url = try existingStagedFile(record)
         if let uri = record.uploadSessionURI {
-            let acknowledged = try await uploadSession(uri: uri, fileURL: url)
+            let acknowledged = try await uploadSession(uri: uri, fileURL: url, resuming: true)
             try await finalizeCommitted(record, acknowledged: acknowledged, stagedURL: url)
             return
         }
@@ -174,6 +174,7 @@ public actor SQLiteWritebackJournal: WritebackJournal {
                 name: meta.name,
                 mimeType: meta.mimeType,
                 parents: remote.parents,
+                modified: meta.modified,
                 fileURL: url
             )
             return
@@ -184,6 +185,7 @@ public actor SQLiteWritebackJournal: WritebackJournal {
             name: meta.name,
             mimeType: meta.mimeType,
             parents: try await parentDriveIDs(of: meta),
+            modified: meta.modified,
             fileURL: url
         )
     }
@@ -199,7 +201,7 @@ public actor SQLiteWritebackJournal: WritebackJournal {
             throw WritebackError.missingMetadata(stored.journal.inode)
         }
         if let uri = stored.journal.uploadSessionURI {
-            _ = try await uploadSession(uri: uri, fileURL: url)
+            _ = try await uploadSession(uri: uri, fileURL: url, resuming: true)
             try database.markConflictUploaded(id: stored.journal.id)
             try await markMetadataConflicted(stored.journal.inode)
             return
@@ -225,13 +227,13 @@ public actor SQLiteWritebackJournal: WritebackJournal {
         let session = try await backend.startResumableUpload(
             ResumableUploadIntent(
                 existingFileID: nil,
-                metadata: DriveFileCreate(name: name, mimeType: metadata.mimeType, parents: parents),
+                metadata: DriveFileCreate(name: name, mimeType: metadata.mimeType, parents: parents, modified: metadata.modified),
                 mimeType: metadata.mimeType,
                 totalSize: size
             )
         )
         try database.setSession(id: stored.journal.id, uri: session.uri)
-        _ = try await uploadSession(uri: session.uri, fileURL: fileURL)
+        _ = try await uploadSession(uri: session.uri, fileURL: fileURL, resuming: false)
         try database.markConflictUploaded(id: stored.journal.id)
         try await markMetadataConflicted(stored.journal.inode)
     }
@@ -242,27 +244,44 @@ public actor SQLiteWritebackJournal: WritebackJournal {
         name: String,
         mimeType: String,
         parents: [DriveID],
+        modified: Date?,
         fileURL: URL
     ) async throws {
         let size = try fileByteCount(fileURL)
         let session = try await backend.startResumableUpload(
             ResumableUploadIntent(
                 existingFileID: existing,
-                metadata: DriveFileCreate(name: name, mimeType: mimeType, parents: parents),
+                metadata: DriveFileCreate(name: name, mimeType: mimeType, parents: parents, modified: modified),
                 mimeType: mimeType,
                 totalSize: size
             )
         )
         try database.setSession(id: record.id, uri: session.uri)
-        let acknowledged = try await uploadSession(uri: session.uri, fileURL: fileURL)
+        let acknowledged = try await uploadSession(uri: session.uri, fileURL: fileURL, resuming: false)
         try await finalizeCommitted(record, acknowledged: acknowledged, stagedURL: fileURL)
     }
 
-    private func uploadSession(uri: String, fileURL: URL) async throws -> DriveFile {
+    private func uploadSession(uri: String, fileURL: URL, resuming: Bool) async throws -> DriveFile {
         let total = try fileByteCount(fileURL)
         var offset: Int64 = 0
         var queries = 0
         var steps = 0
+        if resuming {
+            let status = try await backend.resumeUpload(
+                session: ResumableUploadSession(uri: uri, committedOffset: total),
+                chunk: DriveUploadChunk(offset: total, bytes: Data(), isLast: true)
+            )
+            if let file = status.completedFile {
+                return file
+            }
+            guard !status.indeterminate else {
+                throw WritebackError.stalled
+            }
+            offset = min(max(status.committedOffset, 0), total)
+            guard offset < total else {
+                throw WritebackError.stalled
+            }
+        }
         let chunkSpan = Int64(Self.chunkSize)
         let maxSteps = 8 + Int(min(total / chunkSpan, Int64(1_000_000)))
         while steps < maxSteps {
@@ -328,7 +347,7 @@ public actor SQLiteWritebackJournal: WritebackJournal {
     ) async throws {
         let stagedSize = try fileByteCount(stagedURL)
         let revision = acknowledged.headRevision ?? record.headRevision
-        try database.markCommitted(id: record.id, revision: revision)
+        try database.markCommitted(id: record.id, revision: revision, driveID: acknowledged.id)
         if var row = try await metadata.record(inode: record.inode) {
             row.headRevision = revision
             row.durability = .committed
@@ -351,12 +370,19 @@ public actor SQLiteWritebackJournal: WritebackJournal {
     }
 
     private func finalizeCommitted(_ record: JournalRecord) async throws {
+        let url = try stagedFileURL(record.stagedRelativePath)
+        let stagedSize = try? fileByteCount(url)
         if var row = try await metadata.record(inode: record.inode) {
             row.headRevision = record.headRevision
             row.durability = .committed
+            if row.driveID == nil {
+                row.driveID = record.driveID
+            }
+            if let stagedSize {
+                row.size = stagedSize
+            }
             try await metadata.update(row)
         }
-        let url = try stagedFileURL(record.stagedRelativePath)
         if FileManager.default.fileExists(atPath: url.path) {
             try FileManager.default.removeItem(at: url)
         }
@@ -642,16 +668,17 @@ private final class JournalDatabase: @unchecked Sendable {
         try requireChange(id)
     }
 
-    func markCommitted(id: JournalID, revision: String?) throws {
+    func markCommitted(id: JournalID, revision: String?, driveID: DriveID) throws {
         try run(
             """
             UPDATE journal
-            SET state = 'committed', head_revision = ?, upload_session_uri = NULL, conflict_uploaded = 0
+            SET state = 'committed', head_revision = ?, drive_id = ?, upload_session_uri = NULL, conflict_uploaded = 0
             WHERE id = ?
             """,
             bind: {
                 try self.bindText($0, 1, revision)
-                try self.bindText($0, 2, id.rawValue)
+                try self.bindText($0, 2, driveID.rawValue)
+                try self.bindText($0, 3, id.rawValue)
             },
             id: id
         )

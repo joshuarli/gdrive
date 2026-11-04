@@ -161,6 +161,9 @@ static struct stat make_stat(const gcsf_attributes *source) {
 uint32_t gcsf_rename_noreplace(void) { return RENAME_NOREPLACE; }
 uint32_t gcsf_setattr_mtime(void) { return FUSE_SET_ATTR_MTIME; }
 uint32_t gcsf_setattr_mtime_now(void) { return FUSE_SET_ATTR_MTIME_NOW; }
+uint32_t gcsf_setattr_timestamps(void) {
+    return FUSE_SET_ATTR_ATIME | FUSE_SET_ATTR_ATIME_NOW | FUSE_SET_ATTR_MTIME | FUSE_SET_ATTR_MTIME_NOW;
+}
 
 int gcsf_fuse_run(const char *mountpoint, void *owner, gcsf_dispatch dispatch, gcsf_drain drain) {
     char *options[] = { "gcsf", "-o", "backend=fskit" };

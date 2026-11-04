@@ -60,6 +60,11 @@ mkdir "$directory"
 printf 'gcsf live round trip' > "$directory/note.txt"
 expected='gcsf live round trip'
 [[ $(cat "$directory/note.txt") == "$expected" ]]
+"$gcsf" status | grep -Eq '^pending: [1-9]'
+"$gcsf" sync
+"$gcsf" status | grep -q '^state: clean$'
+touch -t 202601010101.01 "$directory/note.txt"
+[[ $(stat -f '%Sm' -t '%Y-%m-%d %H:%M:%S' "$directory/note.txt") == '2026-01-01 01:01:01' ]]
 printf 'replacement' > "$directory/victim.txt"
 mv "$directory/note.txt" "$directory/victim.txt"
 [[ $(cat "$directory/victim.txt") == "$expected" ]]
@@ -68,10 +73,11 @@ stop
 
 start
 [[ $(cat "$directory/victim.txt") == "$expected" ]]
+[[ $(stat -f '%Sm' -t '%Y-%m-%d %H:%M:%S' "$directory/victim.txt") == '2026-01-01 01:01:01' ]]
 printf 'second write' > "$directory/added.txt"
 [[ $(cat "$directory/added.txt") == 'second write' ]]
 rm -rf "$directory"
 [[ ! -e "$directory" ]]
 stop
 
-echo "mounted read, write, replacement rename, remount, and removal passed for $name"
+echo "mounted read, write, status, sync, mtime, replacement rename, remount, and removal passed for $name"

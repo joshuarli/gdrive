@@ -248,12 +248,17 @@ private actor FUSEState {
             guard let name = call.name else { throw POSIXError(.EILSEQ) }
             if name.hasPrefix("com.apple.") { throw POSIXError(.EPERM) }
             let value: Data? = call.operation == GCSF_REMOVEXATTR.rawValue ? nil : call.bytes
-            try await engine.setXattr(named: name, value: value, of: inode)
+            do {
+                try await engine.setXattr(named: name, value: value, of: inode)
+            } catch EngineError.posix(ENOTSUP) {
+                // The macFUSE FSKit backend reports an ENOTSUP xattr reply as success.
+                throw POSIXError(.EPERM)
+            }
             gcsf_reply_error(request.raw, 0)
         case GCSF_SETATTR.rawValue:
             let mtime = gcsf_setattr_mtime()
             let mtimeNow = gcsf_setattr_mtime_now()
-            let supported = UInt32(FUSE_SET_ATTR_UID | FUSE_SET_ATTR_GID | FUSE_SET_ATTR_SIZE) | mtime | mtimeNow
+            let supported = UInt32(FUSE_SET_ATTR_UID | FUSE_SET_ATTR_GID | FUSE_SET_ATTR_SIZE) | gcsf_setattr_timestamps()
             guard call.flags & ~supported == 0 else { throw POSIXError(.ENOTSUP) }
             if call.flags & UInt32(FUSE_SET_ATTR_UID) != 0, call.uid != getuid() { throw POSIXError(.EPERM) }
             if call.flags & UInt32(FUSE_SET_ATTR_GID) != 0, call.gid != getgid() { throw POSIXError(.EPERM) }

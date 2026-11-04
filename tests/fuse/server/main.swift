@@ -62,7 +62,29 @@ struct FixtureServer {
             mimeType: "text/plain",
             body: Data("hello remote".utf8)
         ))
-        try DriveSettingsStore.save(DriveSettings(), container: container)
+        if mode == "parity" {
+            let folder = try await drive.createFile(metadata: DriveFileCreate(
+                name: "many",
+                mimeType: "application/vnd.google-apps.folder",
+                parents: [DriveID(rawValue: "root")]
+            ))
+            for index in 0..<120 {
+                _ = try await drive.createFile(metadata: DriveFileCreate(
+                    name: "item-\(index).txt",
+                    mimeType: "text/plain",
+                    parents: [folder.id]
+                ))
+            }
+            for body in ["first", "second"] {
+                _ = try await drive.multipartUpload(MultipartUploadIntent(
+                    existingFileID: nil,
+                    metadata: DriveFileCreate(name: "same.txt", mimeType: "text/plain", parents: [DriveID(rawValue: "root")]),
+                    mimeType: "text/plain",
+                    body: Data(body.utf8)
+                ))
+            }
+        }
+        try DriveSettingsStore.save(DriveSettings(renameIdenticalFiles: mode == "parity"), container: container)
         let engine = try await LiveSession.make(session: "fixture", container: container, tokens: FixtureTokens(), backend: drive)
         if mode == "journal-failure" {
             let file = try await engine.create(named: "journal", kind: .file, in: Inode(rawValue: 1))
@@ -90,21 +112,75 @@ struct FixtureServer {
         }
         let fixture = FixtureEngine(base: engine, failWrite: container.appending(path: "fail-write"))
         try FUSEMount(engine: fixture).run(at: mountpoint)
+        func check(_ condition: Bool, _ label: String) throws {
+            guard condition else {
+                FileHandle.standardError.write(Data("durability check failed: \(label)\n".utf8))
+                throw POSIXError(.EIO)
+            }
+        }
+        if mode == "durability" {
+            let pending = try await drive.listFiles(query: "trashed = false and 'root' in parents", pageToken: nil, pageSize: nil).files
+            guard let durable = pending.first(where: { $0.name == "durable.txt" }) else { throw POSIXError(.ENOENT) }
+            try check(try await drive.downloadContent(id: durable.id, range: nil).bytes.isEmpty, "fsync and close left durable.txt pending")
+            guard let draft = pending.first(where: { $0.name == "draft.txt" }) else { throw POSIXError(.ENOENT) }
+            try check(try await drive.downloadContent(id: draft.id, range: nil).bytes.isEmpty, "fsync and close left the renamed draft pending")
+            _ = try await drive.multipartUpload(MultipartUploadIntent(
+                existingFileID: durable.id,
+                metadata: DriveFileCreate(name: "durable.txt", mimeType: "text/plain", parents: durable.parents),
+                mimeType: "text/plain",
+                body: Data("remote changed".utf8)
+            ))
+        }
         try await engine.synchronize()
-        if mode == "failure" {
+        switch mode {
+        case "failure":
             let files = try await drive.listFiles(query: "'root' in parents", pageToken: nil, pageSize: nil).files
             guard let original = files.first(where: { $0.name == "existing.txt" }) else { throw POSIXError(.ENOENT) }
             guard try await drive.downloadContent(id: original.id, range: nil).bytes == Data("hello remote".utf8) else {
                 throw POSIXError(.EIO)
             }
-            return
+        case "parity":
+            let files = try await drive.listFiles(query: "trashed = false and 'root' in parents", pageToken: nil, pageSize: nil).files
+            guard files.filter({ $0.name == "same.txt" }).count == 2,
+                  files.filter({ $0.name == "same.txt.1" }).isEmpty else {
+                throw POSIXError(.EEXIST)
+            }
+            guard let many = files.first(where: { $0.name == "many" }) else { throw POSIXError(.ENOENT) }
+            let children = try await drive.listFiles(query: "'\(many.id.rawValue)' in parents", pageToken: nil, pageSize: nil)
+            guard children.files.count == 120 else { throw POSIXError(.EIO) }
+            guard let truncated = files.first(where: { $0.name == "truncate.txt" }) else { throw POSIXError(.ENOENT) }
+            let truncatedBytes = try await drive.downloadContent(id: truncated.id, range: nil).bytes
+            guard truncatedBytes == Data([0x30, 0x31, 0x32, 0x33, 0, 0, 0, 0]) else { throw POSIXError(.EIO) }
+            for index in 0..<8 {
+                guard let file = files.first(where: { $0.name == "parallel-\(index).txt" }) else { throw POSIXError(.ENOENT) }
+                guard try await drive.downloadContent(id: file.id, range: nil).bytes == Data("parallel-\(index)".utf8) else {
+                    throw POSIXError(.EIO)
+                }
+            }
+        case "durability":
+            let files = try await drive.listFiles(query: "trashed = false and 'root' in parents", pageToken: nil, pageSize: nil).files
+            guard let durable = files.first(where: { $0.name == "durable.txt" }) else { throw POSIXError(.ENOENT) }
+            try check(try await drive.downloadContent(id: durable.id, range: nil).bytes == Data("remote changed".utf8), "durable remote bytes")
+            let conflictName = "durable.txt.gcsf-conflict-\(durable.id.rawValue)"
+            guard let conflict = files.first(where: { $0.name == conflictName }) else { throw POSIXError(.ENOENT) }
+            try check(try await drive.downloadContent(id: conflict.id, range: nil).bytes == Data("ONETWOdurable bytes".utf8), "conflict copy bytes")
+            guard let draft = files.first(where: { $0.name == "draft.txt" }) else { throw POSIXError(.ENOENT) }
+            try check(try await drive.downloadContent(id: draft.id, range: nil).bytes == Data("second draft".utf8), "draft rename bytes \(draft.id.rawValue)")
+            try check(files.contains(where: { $0.name == "draft.txt.tmp" }) == false, "temp name removed")
+            let stampedFile = files.first(where: { $0.name == "stamped.txt" })
+            try check(stampedFile?.modified.map { abs($0.timeIntervalSince1970 - 1_767_225_661) < 1 } == true, "stamped mtime \(stampedFile?.modified?.timeIntervalSince1970 ?? -1)")
+            for index in 0..<4 {
+                guard let file = files.first(where: { $0.name == "concurrent-\(index).txt" }) else { throw POSIXError(.ENOENT) }
+                try check(try await drive.downloadContent(id: file.id, range: nil).bytes == Data("concurrent-\(index)".utf8), "concurrent \(index)")
+            }
+        default:
+            let files = try await drive.listFiles(query: "trashed = false and 'root' in parents", pageToken: nil, pageSize: nil).files
+            guard Set(files.map(\.name)) == Set(["existing.txt", "created.txt"]) else {
+                throw POSIXError(.EIO)
+            }
+            guard let created = files.first(where: { $0.name == "created.txt" }) else { throw POSIXError(.ENOENT) }
+            let bytes = try await drive.downloadContent(id: created.id, range: nil).bytes
+            guard bytes == Data("hello local".utf8) else { throw POSIXError(.EIO) }
         }
-        let files = try await drive.listFiles(query: "trashed = false and 'root' in parents", pageToken: nil, pageSize: nil).files
-        guard Set(files.map(\.name)) == Set(["existing.txt", "created.txt"]) else {
-            throw POSIXError(.EIO)
-        }
-        guard let created = files.first(where: { $0.name == "created.txt" }) else { throw POSIXError(.ENOENT) }
-        let bytes = try await drive.downloadContent(id: created.id, range: nil).bytes
-        guard bytes == Data("hello local".utf8) else { throw POSIXError(.EIO) }
     }
 }

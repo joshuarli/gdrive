@@ -227,6 +227,23 @@ import GCSFTestSupport
         #expect(visible.files.map(\.name) == ["up"])
     }
 
+    @Test func emptyLastChunkAtTotalReportsStatusAndPublishes() async throws {
+        let drive = FakeDrive()
+        let session = try await drive.startResumableUpload(resumable("up", 4, []))
+        await drive.arm(.resumeIncomplete)
+        _ = try await drive.resumeUpload(session: session, chunk: DriveUploadChunk(offset: 0, bytes: Data("abcd".utf8), isLast: true))
+        let status = try await drive.resumeUpload(session: session, chunk: DriveUploadChunk(offset: 4, bytes: Data(), isLast: true))
+        #expect(status.completedFile?.name == "up")
+        #expect(status.committedOffset == 4)
+
+        let partialSession = try await drive.startResumableUpload(resumable("partial", 4, []))
+        _ = try await drive.resumeUpload(session: partialSession, chunk: DriveUploadChunk(offset: 0, bytes: Data("ab".utf8), isLast: false))
+        let partial = try await drive.resumeUpload(session: partialSession, chunk: DriveUploadChunk(offset: 4, bytes: Data(), isLast: true))
+        #expect(partial.completedFile == nil)
+        #expect(partial.indeterminate == false)
+        #expect(partial.committedOffset == 2)
+    }
+
     @Test func redirectIsRecordedWithoutHTTP() async throws {
         let drive = FakeDrive()
         await drive.arm(.redirect)

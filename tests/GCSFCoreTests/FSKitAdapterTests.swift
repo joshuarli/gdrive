@@ -260,7 +260,7 @@ import Testing
     @Test func statusAndSyncUseTheControlSurface() throws {
         let home = scratchHome()
         defer { try? FileManager.default.removeItem(at: home) }
-        let pending = SessionStatus(pending: 2, conflicted: 1, failed: 1, lastError: "forbidden")
+        let pending = SessionStatus(pending: 2, committed: 0, conflicted: 1, failed: 1, lastError: "forbidden")
         let environment = commandEnvironment(home: home, status: { pending })
         let result = GCSFCommandLine.execute(["status"], environment: environment)
         #expect(result.code == 0)
@@ -584,10 +584,10 @@ private func commandEnvironment(
     openBrowser: @escaping @Sendable (URL) async -> Void = { _ in },
     mountVolume: @escaping @Sendable (String, URL) throws -> Void = { _, _ in },
     status: @escaping @Sendable () throws -> SessionStatus = {
-        SessionStatus(pending: 0, conflicted: 0, failed: 0, lastError: nil)
+        SessionStatus(pending: 0, committed: 0, conflicted: 0, failed: 0, lastError: nil)
     },
     sync: @escaping @Sendable () throws -> SessionStatus = {
-        SessionStatus(pending: 0, conflicted: 0, failed: 0, lastError: nil)
+        SessionStatus(pending: 0, committed: 0, conflicted: 0, failed: 0, lastError: nil)
     },
     unmount: @escaping @Sendable (URL) throws -> Void = { _ in }
 ) -> GCSFCommandEnvironment {

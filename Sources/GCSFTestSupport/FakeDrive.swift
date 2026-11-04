@@ -99,7 +99,7 @@ public actor FakeDrive: DriveBackend {
 
     public func createFile(metadata: DriveFileCreate) async throws -> DriveFile {
         _ = try consume(.general)
-        return insert(name: metadata.name, mimeType: metadata.mimeType, parents: metadata.parents, trashed: false, body: Data(), created: nil, revision: "1", webViewLink: nil)
+        return insert(name: metadata.name, mimeType: metadata.mimeType, parents: metadata.parents, trashed: false, body: Data(), created: nil, modified: metadata.modified, revision: "1", webViewLink: nil)
     }
 
     public func updateFile(id: DriveID, metadata: DriveFileUpdate) async throws -> DriveFile {
@@ -163,6 +163,7 @@ public actor FakeDrive: DriveBackend {
                 trashed: current.trashed,
                 body: intent.body,
                 created: current.created,
+                modified: intent.metadata.modified,
                 headRevision: bumped(current.headRevision),
                 webViewLink: current.webViewLink
             )
@@ -171,7 +172,7 @@ public actor FakeDrive: DriveBackend {
             record(file)
             return file
         }
-        return insert(name: intent.metadata.name, mimeType: mime, parents: intent.metadata.parents, trashed: false, body: intent.body, created: nil, revision: "1", webViewLink: nil)
+        return insert(name: intent.metadata.name, mimeType: mime, parents: intent.metadata.parents, trashed: false, body: intent.body, created: nil, modified: intent.metadata.modified, revision: "1", webViewLink: nil)
     }
 
     public func startResumableUpload(_ intent: ResumableUploadIntent) async throws -> ResumableUploadSession {
@@ -191,6 +192,14 @@ public actor FakeDrive: DriveBackend {
         let fault = try consume(.resume)
         if fault == .indeterminate {
             return ResumableUploadProgress(committedOffset: stored.committedOffset, completedFile: nil, indeterminate: true)
+        }
+        if chunk.bytes.isEmpty, chunk.isLast, chunk.offset == stored.intent.totalSize {
+            guard stored.committedOffset == stored.intent.totalSize else {
+                return ResumableUploadProgress(committedOffset: stored.committedOffset, completedFile: nil, indeterminate: false)
+            }
+            let file = try publish(&stored)
+            sessions[session.uri] = stored
+            return ResumableUploadProgress(committedOffset: stored.committedOffset, completedFile: file, indeterminate: false)
         }
         let end = try append(chunk, to: &stored)
         sessions[session.uri] = stored
@@ -235,6 +244,7 @@ public actor FakeDrive: DriveBackend {
         trashed: Bool,
         body: Data,
         created: Date?,
+        modified: Date? = nil,
         revision: String,
         webViewLink: String?
     ) -> DriveFile {
@@ -247,6 +257,7 @@ public actor FakeDrive: DriveBackend {
             trashed: trashed,
             body: body,
             created: created,
+            modified: modified,
             headRevision: revision,
             webViewLink: webViewLink
         )
@@ -273,6 +284,7 @@ public actor FakeDrive: DriveBackend {
                 trashed: current.trashed,
                 body: session.bytes,
                 created: current.created,
+                modified: metadata.modified,
                 headRevision: bumped(current.headRevision),
                 webViewLink: current.webViewLink
             )
@@ -289,6 +301,7 @@ public actor FakeDrive: DriveBackend {
             trashed: false,
             body: session.bytes,
             created: nil,
+            modified: metadata.modified,
             revision: "1",
             webViewLink: nil
         )
