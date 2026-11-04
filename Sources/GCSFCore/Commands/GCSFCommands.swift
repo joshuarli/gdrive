@@ -501,6 +501,9 @@ public enum GCSFCommandLine {
     }
 
     private static func publicMessage(_ error: Error) -> String {
+        if let error = error as? EngineError, case .posix(let code) = error {
+            return String(cString: strerror(code))
+        }
         if let error = error as? POSIXError {
             return String(cString: strerror(error.code.rawValue))
         }

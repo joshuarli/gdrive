@@ -5,7 +5,7 @@
 - Goal: a macOS FUSE filesystem ready for owner review without a paid Apple team. Linux implementation and verification are deferred.
 - Baseline revision: `7eb4339`. M1 and M1a accepted. The mount and local-staging probes passed. M2 is implemented. M3 mounts through the FUSE frontend and the fake-Drive mounted test passes; production safety remains open. The M3 milestone `make test` passes 129 tests. The former remote-confirming `fsync` guarantee failed its M1a experiment and was relaxed by the owner.
 - Verdict: ready to execute with the revised contract. The local journal and upload-status guarantees still require their named tests; macOS readiness is not yet established.
-- Next: finish the FUSE safety and parity work: M4 parity, then M5 crash recovery and durability. Connect the ordinary-process CLI to the owner’s account for the live gate after that. Direct `umount` was intermittently busy after a replacement rename; the fake-Drive test uses Disk Arbitration, and the lifecycle issue remains open. This document grants no execution authority.
+- Next: add the in-mount upload path and status control path, then M4 parity and M5 crash recovery. Without those, the CLI uploads only when a mount ends. Connect the ordinary-process CLI to the owner’s account for the live gate after that. Direct `umount` was intermittently busy after a replacement rename; the fake-Drive test uses Disk Arbitration, and the lifecycle issue remains open. This document grants no execution authority.
 
 ## Charter
 

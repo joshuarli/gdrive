@@ -2,6 +2,7 @@ import AppKit
 import Foundation
 import GCSFCore
 import GCSFFUSE
+import Synchronization
 
 @main
 struct GCSFCLI {
@@ -30,6 +31,9 @@ extension GCSFCommandEnvironment {
             mountVolume: { session, mountpoint in
                 let engine = LiveSession.production(session: session, container: container, tokens: tokens)
                 try FUSEMount(engine: engine).run(at: mountpoint)
+                try waitForAsync {
+                    try await engine.synchronize()
+                }
             },
             unmount: CLIUnmount.run,
             openBrowser: { url in
@@ -42,6 +46,24 @@ extension GCSFCommandEnvironment {
             legacyConfigDirectory: home.appending(path: ".config/gcsf", directoryHint: .isDirectory)
         )
     }
+}
+
+private func waitForAsync(_ body: @escaping @Sendable () async throws -> Void) throws {
+    let outcome = Mutex<Result<Void, Error>?>(nil)
+    Task {
+        let result: Result<Void, Error>
+        do {
+            try await body()
+            result = .success(())
+        } catch {
+            result = .failure(error)
+        }
+        outcome.withLock { $0 = result }
+    }
+    while outcome.withLock({ $0 == nil }) {
+        RunLoop.current.run(mode: .default, before: Date(timeIntervalSinceNow: 0.05))
+    }
+    try outcome.withLock { $0 }?.get()
 }
 
 enum CLIUnmount {
