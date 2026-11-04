@@ -1,5 +1,6 @@
 import Foundation
 import GCSFTestSupport
+import GCSFFUSE
 import Security
 import Testing
 
@@ -61,6 +62,33 @@ import Testing
     }
 
 
+    @Test func controlSocketReportsPendingAndSynchronizes() async throws {
+        let container = URL(fileURLWithPath: "/Users/josh/d/gcsf/.work/tmp/control", isDirectory: true)
+            .appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: container) }
+        try DriveSettingsStore.save(DriveSettings(), container: container)
+        let backend = FakeDrive()
+        let engine = try await LiveSession.make(
+            session: "primary",
+            container: container,
+            tokens: SessionTokens(),
+            backend: backend
+        )
+        let server = try ControlServer(container: container, engine: engine)
+        try server.start()
+        defer { server.stop() }
+        let initial = try ControlClient.send("status", container: container).requireStatus()
+        #expect(initial.isClean)
+        let file = try await engine.create(named: "pending", kind: .file, in: Inode(rawValue: 1))
+        #expect(try await engine.write(file.inode, bytes: Data("abc".utf8), at: 0) == 3)
+        let pending = try ControlClient.send("status", container: container).requireStatus()
+        #expect(pending.pending == 1)
+        #expect(pending.failed == 0)
+        let synced = try ControlClient.send("sync", container: container).requireStatus()
+        #expect(synced.isClean)
+    }
+
+
     @Test func commandListUsesTheSuppliedStateDirectory() throws {
         let container = FileManager.default.temporaryDirectory.appending(path: "gcsf-commands-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: container) }
@@ -69,6 +97,8 @@ import Testing
             container: container,
             mountVolume: { _, _ in },
             unmount: { _ in },
+            status: { SessionStatus(pending: 0, conflicted: 0, failed: 0, lastError: nil) },
+            sync: { SessionStatus(pending: 0, conflicted: 0, failed: 0, lastError: nil) },
             openBrowser: { _ in },
             tokenEndpoint: URL(string: "http://127.0.0.1:9/token")!,
             tokens: SessionTokens(),

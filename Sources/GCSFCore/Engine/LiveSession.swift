@@ -1,7 +1,7 @@
 import Foundation
 
 public enum LiveSession {
-    public static func production(session: String, container: URL, tokens: any RefreshTokenStore) -> any FileSystemEngine {
+    public static func production(session: String, container: URL, tokens: any RefreshTokenStore) -> any FileSystemEngine & SessionControl {
         SessionFront {
             try await openProduction(session: session, container: container, tokens: tokens)
         }
@@ -106,7 +106,7 @@ public enum LiveSession {
     }
 }
 
-private actor SessionFront: FileSystemEngine {
+private actor SessionFront: FileSystemEngine, SessionControl {
     private let load: @Sendable () async throws -> GCSFEngine
     private var loaded: GCSFEngine?
     private var opening: Task<GCSFEngine, Error>?
@@ -187,6 +187,14 @@ private actor SessionFront: FileSystemEngine {
 
     func truncate(_ inode: Inode, to length: Int64) async throws {
         try await ready().truncate(inode, to: length)
+    }
+
+    func setModified(_ inode: Inode, to date: Date) async throws {
+        try await ready().setModified(inode, to: date)
+    }
+
+    func status() async throws -> SessionStatus {
+        try await ready().status()
     }
 
     func synchronize() async throws {

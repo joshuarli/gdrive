@@ -27,6 +27,8 @@ private struct FUSECall: Sendable {
     let uid: UInt32
     let gid: UInt32
     let newSize: Int64
+    let modifiedSeconds: Int64
+    let modifiedNanoseconds: Int64
 
     init(_ call: gcsf_call) {
         operation = call.operation.rawValue
@@ -42,6 +44,8 @@ private struct FUSECall: Sendable {
         uid = call.uid
         gid = call.gid
         newSize = call.new_size
+        modifiedSeconds = call.modified_seconds
+        modifiedNanoseconds = call.modified_nanoseconds
     }
 }
 
@@ -247,13 +251,21 @@ private actor FUSEState {
             try await engine.setXattr(named: name, value: value, of: inode)
             gcsf_reply_error(request.raw, 0)
         case GCSF_SETATTR.rawValue:
-            let supported = UInt32(FUSE_SET_ATTR_UID | FUSE_SET_ATTR_GID | FUSE_SET_ATTR_SIZE)
+            let mtime = gcsf_setattr_mtime()
+            let mtimeNow = gcsf_setattr_mtime_now()
+            let supported = UInt32(FUSE_SET_ATTR_UID | FUSE_SET_ATTR_GID | FUSE_SET_ATTR_SIZE) | mtime | mtimeNow
             guard call.flags & ~supported == 0 else { throw POSIXError(.ENOTSUP) }
             if call.flags & UInt32(FUSE_SET_ATTR_UID) != 0, call.uid != getuid() { throw POSIXError(.EPERM) }
             if call.flags & UInt32(FUSE_SET_ATTR_GID) != 0, call.gid != getgid() { throw POSIXError(.EPERM) }
             if call.flags & UInt32(FUSE_SET_ATTR_SIZE) != 0 {
                 do { try await engine.truncate(inode, to: call.newSize) }
                 catch { stagingFailed = true; throw error }
+            }
+            if call.flags & mtimeNow != 0 {
+                try await engine.setModified(inode, to: Date())
+            } else if call.flags & mtime != 0 {
+                let seconds = Double(call.modifiedSeconds) + Double(call.modifiedNanoseconds) / 1_000_000_000
+                try await engine.setModified(inode, to: Date(timeIntervalSince1970: seconds))
             }
             var attributes = try await attributes(inode)
             gcsf_reply_attributes(request.raw, &attributes)

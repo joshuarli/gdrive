@@ -56,7 +56,7 @@ let package = Package(
         ),
         .testTarget(
             name: "GCSFCoreTests",
-            dependencies: ["GCSFCore", "GCSFLegacyFSKit", "GCSFTestSupport"],
+            dependencies: ["GCSFCore", "GCSFLegacyFSKit", "GCSFTestSupport", "GCSFFUSE"],
             swiftSettings: strict
         ),
     ],

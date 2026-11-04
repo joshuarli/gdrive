@@ -8,6 +8,7 @@ public enum RuntimeBoundary {
     public static let journalFileName = "writeback-journal.sqlite"
     public static let stagedDirectoryName = "staged"
     public static let cacheDirectoryName = "cache"
+    public static let controlFileName = "control.sock"
 
     public static func groupContainerURL(home: URL) -> URL {
         home

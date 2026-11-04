@@ -208,8 +208,7 @@ private final class SQLiteMetadataDatabase: @unchecked Sendable {
         }
     }
 
-    func allocateInode() throws -> Inode {
-        try transaction {
+    func allocateInode() throws -> Inode {        try transaction {
             let current = try counter()
             guard current < Int64.max else {
                 throw MetadataStoreError.schema("meta.next_inode")

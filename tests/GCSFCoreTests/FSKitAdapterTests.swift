@@ -257,6 +257,26 @@ import Testing
         #expect(hits.withLock { $0 } == 1)
     }
 
+    @Test func statusAndSyncUseTheControlSurface() throws {
+        let home = scratchHome()
+        defer { try? FileManager.default.removeItem(at: home) }
+        let pending = SessionStatus(pending: 2, conflicted: 1, failed: 1, lastError: "forbidden")
+        let environment = commandEnvironment(home: home, status: { pending })
+        let result = GCSFCommandLine.execute(["status"], environment: environment)
+        #expect(result.code == 0)
+        #expect(result.out.contains("pending: 2"))
+        #expect(result.out.contains("conflicted: 1"))
+        #expect(result.out.contains("last error: forbidden"))
+        #expect(result.out.contains("state: pending"))
+        let synced = GCSFCommandLine.execute(["sync"], environment: environment)
+        #expect(synced.code == 0)
+        #expect(synced.out == "synchronized\n")
+        let failing = commandEnvironment(home: home, sync: { throw ControlError.failed("offline") })
+        let failed = GCSFCommandLine.execute(["sync"], environment: failing)
+        #expect(failed.code == 1)
+        #expect(failed.err.contains("offline"))
+    }
+
     @Test func mountRequiresAnExistingDirectoryAndClearsItsLedgerEntry() throws {
         let home = scratchHome()
         defer { try? FileManager.default.removeItem(at: home) }
@@ -563,12 +583,20 @@ private func commandEnvironment(
     legacyConfigDirectory: URL? = nil,
     openBrowser: @escaping @Sendable (URL) async -> Void = { _ in },
     mountVolume: @escaping @Sendable (String, URL) throws -> Void = { _, _ in },
+    status: @escaping @Sendable () throws -> SessionStatus = {
+        SessionStatus(pending: 0, conflicted: 0, failed: 0, lastError: nil)
+    },
+    sync: @escaping @Sendable () throws -> SessionStatus = {
+        SessionStatus(pending: 0, conflicted: 0, failed: 0, lastError: nil)
+    },
     unmount: @escaping @Sendable (URL) throws -> Void = { _ in }
 ) -> GCSFCommandEnvironment {
     GCSFCommandEnvironment(
         container: RuntimeBoundary.groupContainerURL(home: home),
         mountVolume: mountVolume,
         unmount: unmount,
+        status: status,
+        sync: sync,
         openBrowser: openBrowser,
         tokenEndpoint: tokenEndpoint,
         tokens: tokens,
@@ -999,6 +1027,10 @@ private final class ScriptedEngine: FileSystemEngine, @unchecked Sendable {
 
     func truncate(_ inode: Inode, to length: Int64) async throws {
         note("truncate")
+    }
+
+    func setModified(_ inode: Inode, to date: Date) async throws {
+        note("setModified")
     }
 
     func synchronize() async throws {

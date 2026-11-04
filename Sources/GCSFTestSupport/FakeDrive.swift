@@ -114,6 +114,7 @@ public actor FakeDrive: DriveBackend {
             trashed: metadata.trashed ?? current.trashed,
             body: bodies[id] ?? Data(),
             created: current.created,
+            modified: metadata.modified,
             headRevision: current.headRevision ?? "1",
             webViewLink: current.webViewLink
         )
@@ -303,11 +304,12 @@ public actor FakeDrive: DriveBackend {
         trashed: Bool,
         body: Data,
         created: Date?,
+        modified: Date? = nil,
         headRevision: String,
         webViewLink: String?
     ) -> DriveFile {
         let createdAt = created ?? stamp()
-        let modifiedAt = stamp()
+        let modifiedAt = modified ?? stamp()
         let google = mimeType.hasPrefix(Self.googlePrefix)
         return DriveFile(
             id: id,

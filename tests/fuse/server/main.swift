@@ -44,6 +44,7 @@ private struct FixtureEngine: FileSystemEngine {
         return try await base.write(inode, bytes: bytes, at: offset)
     }
     func truncate(_ inode: Inode, to length: Int64) async throws { try await base.truncate(inode, to: length) }
+    func setModified(_ inode: Inode, to date: Date) async throws { try await base.setModified(inode, to: date) }
     func synchronize() async throws { try await base.synchronize() }
 }
 

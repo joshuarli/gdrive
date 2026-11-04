@@ -501,6 +501,47 @@ import GCSFTestSupport
         #expect(try await harness.journal.records().isEmpty)
     }
 
+    @Test func statusReportsPendingCommittedAndFailed() async throws {
+        let harness = try await JournalHarness.open()
+        let initial = try await harness.engine.status()
+        #expect(initial.pending == 0)
+        #expect(initial.conflicted == 0)
+        #expect(initial.failed == 0)
+        let file = try await harness.engine.create(named: "notes", kind: .file, in: Harness.root)
+        #expect(try await harness.engine.write(file.inode, bytes: Data("abc".utf8), at: 0) == 3)
+        let pending = try await harness.engine.status()
+        #expect(pending.pending == 1)
+        #expect(pending.failed == 0)
+        #expect(pending.lastError == nil)
+        try await harness.engine.synchronize()
+        let done = try await harness.engine.status()
+        #expect(done.pending == 0)
+        #expect(done.conflicted == 0)
+        #expect(done.failed == 0)
+        #expect(done.lastError == nil)
+        #expect(try await harness.engine.write(file.inode, bytes: Data("z".utf8), at: 3) == 1)
+        await harness.drive.arm(.serverError)
+        await #expect(throws: EngineError.posix(EIO)) {
+            try await harness.engine.synchronize()
+        }
+        let failed = try await harness.engine.status()
+        #expect(failed.pending == 1)
+        #expect(failed.failed == 1)
+        #expect(failed.lastError != nil)
+    }
+
+    @Test func setModifiedUpdatesMetadataAndDrive() async throws {
+        let harness = try await JournalHarness.open()
+        let file = try await harness.engine.create(named: "stamped", kind: .file, in: Harness.root)
+        let id = try #require(try await harness.store.record(inode: file.inode)?.driveID)
+        let date = Date(timeIntervalSince1970: 1_700_000_000.25)
+        try await harness.engine.setModified(file.inode, to: date)
+        let local = try await harness.engine.attributes(file.inode)
+        #expect(abs((local.modified ?? .distantPast).timeIntervalSince(date)) < 0.001)
+        let remote = try await harness.drive.getFile(id: id)
+        #expect(abs((remote.modified ?? .distantPast).timeIntervalSince(date)) < 0.001)
+    }
+
     @Test func changedHeadWritesAConflictCopy() async throws {        let harness = try await JournalHarness.open()
         let file = try await harness.engine.create(named: "Report", kind: .file, in: Harness.root)
         let id = try #require(try await harness.store.record(inode: file.inode)?.driveID)

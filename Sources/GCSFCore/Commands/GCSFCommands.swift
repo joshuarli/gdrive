@@ -18,6 +18,8 @@ public struct GCSFCommandEnvironment: Sendable {
     public var container: URL
     public var mountVolume: @Sendable (String, URL) throws -> Void
     public var unmount: @Sendable (URL) throws -> Void
+    public var status: @Sendable () throws -> SessionStatus
+    public var sync: @Sendable () throws -> SessionStatus
     public var openBrowser: @Sendable (URL) async -> Void
     public var tokenEndpoint: URL
     public var tokens: any RefreshTokenStore
@@ -27,6 +29,8 @@ public struct GCSFCommandEnvironment: Sendable {
         container: URL,
         mountVolume: @escaping @Sendable (String, URL) throws -> Void,
         unmount: @escaping @Sendable (URL) throws -> Void,
+        status: @escaping @Sendable () throws -> SessionStatus,
+        sync: @escaping @Sendable () throws -> SessionStatus,
         openBrowser: @escaping @Sendable (URL) async -> Void,
         tokenEndpoint: URL,
         tokens: any RefreshTokenStore,
@@ -35,6 +39,8 @@ public struct GCSFCommandEnvironment: Sendable {
         self.container = container
         self.mountVolume = mountVolume
         self.unmount = unmount
+        self.status = status
+        self.sync = sync
         self.openBrowser = openBrowser
         self.tokenEndpoint = tokenEndpoint
         self.tokens = tokens
@@ -56,6 +62,8 @@ public enum GCSFCommandLine {
       verify <session>
       mount -s <session> <mountpoint>
       umount -s <session>
+      status
+      sync
     """
 
     public static func execute(_ args: [String], environment: GCSFCommandEnvironment) -> GCSFCommandResult {
@@ -81,6 +89,10 @@ public enum GCSFCommandLine {
             return mount(rest, environment: environment)
         case "umount":
             return umount(rest, environment: environment)
+        case "status":
+            return status(rest, environment: environment)
+        case "sync":
+            return sync(rest, environment: environment)
         default:
             return GCSFCommandResult(code: 2, out: "", err: help + "\n")
         }
@@ -161,6 +173,16 @@ public enum GCSFCommandLine {
 
     private static let umountUsage = """
     usage: gcsf umount -s <session>
+
+    """
+
+    private static let statusUsage = """
+    usage: gcsf status
+
+    """
+
+    private static let syncUsage = """
+    usage: gcsf sync
 
     """
 
@@ -409,8 +431,36 @@ public enum GCSFCommandLine {
         return GCSFCommandResult(code: 0, out: "", err: "")
     }
 
-    private static func parsedMount(_ args: [String]) -> (String, URL)? {
-        var session: String?
+    private static func status(_ args: [String], environment: GCSFCommandEnvironment) -> GCSFCommandResult {
+        guard args.isEmpty else {
+            return GCSFCommandResult(code: 2, out: "", err: statusUsage)
+        }
+        do {
+            let status = try environment.status()
+            var out = "pending: \(status.pending)\nconflicted: \(status.conflicted)\nfailed: \(status.failed)\n"
+            if let error = status.lastError {
+                out += "last error: \(error)\n"
+            }
+            out += status.isClean ? "state: clean\n" : "state: pending\n"
+            return GCSFCommandResult(code: 0, out: out, err: "")
+        } catch {
+            return GCSFCommandResult(code: 1, out: "", err: "status: \(publicMessage(error))\n")
+        }
+    }
+
+    private static func sync(_ args: [String], environment: GCSFCommandEnvironment) -> GCSFCommandResult {
+        guard args.isEmpty else {
+            return GCSFCommandResult(code: 2, out: "", err: syncUsage)
+        }
+        do {
+            _ = try environment.sync()
+            return GCSFCommandResult(code: 0, out: "synchronized\n", err: "")
+        } catch {
+            return GCSFCommandResult(code: 1, out: "", err: "sync: \(publicMessage(error))\n")
+        }
+    }
+
+    private static func parsedMount(_ args: [String]) -> (String, URL)? {        var session: String?
         var positionals: [String] = []
         var index = 0
         while index < args.count {

@@ -604,6 +604,11 @@ public actor DriveClient: DriveBackend {
         if let trashed = metadata.trashed {
             fields["trashed"] = trashed
         }
+        if let modified = metadata.modified {
+            let formatter = ISO8601DateFormatter()
+            formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            fields["modifiedTime"] = formatter.string(from: modified)
+        }
         return fields
     }
 

@@ -93,7 +93,17 @@ static void rename_cb(fuse_req_t req, fuse_ino_t parent, const char *name, fuse_
 
 static void setattr_cb(fuse_req_t req, fuse_ino_t inode, struct stat *attr, int flags, struct fuse_file_info *fi) {
     (void)fi;
-    gcsf_call call = { .operation = GCSF_SETATTR, .inode = inode, .flags = (uint32_t)flags, .mode = attr->st_mode, .uid = attr->st_uid, .gid = attr->st_gid, .new_size = attr->st_size };
+    gcsf_call call = {
+        .operation = GCSF_SETATTR,
+        .inode = inode,
+        .flags = (uint32_t)flags,
+        .mode = attr->st_mode,
+        .uid = attr->st_uid,
+        .gid = attr->st_gid,
+        .new_size = attr->st_size,
+        .modified_seconds = attr->st_mtimespec.tv_sec,
+        .modified_nanoseconds = attr->st_mtimespec.tv_nsec
+    };
     send(req, &call);
 }
 
@@ -149,6 +159,8 @@ static struct stat make_stat(const gcsf_attributes *source) {
 }
 
 uint32_t gcsf_rename_noreplace(void) { return RENAME_NOREPLACE; }
+uint32_t gcsf_setattr_mtime(void) { return FUSE_SET_ATTR_MTIME; }
+uint32_t gcsf_setattr_mtime_now(void) { return FUSE_SET_ATTR_MTIME_NOW; }
 
 int gcsf_fuse_run(const char *mountpoint, void *owner, gcsf_dispatch dispatch, gcsf_drain drain) {
     char *options[] = { "gcsf", "-o", "backend=fskit" };

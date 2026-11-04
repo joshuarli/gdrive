@@ -89,7 +89,7 @@ public enum EngineError: Error, Equatable, Sendable {
     case unknownXattr(String)
 }
 
-public actor GCSFEngine: FileSystemEngine {
+public actor GCSFEngine: FileSystemEngine, SessionControl {
     static let folderMIME = "application/vnd.google-apps.folder"
     static let symlinkMIME = "inode/symlink"
     static let fileMIME = "application/octet-stream"
@@ -127,6 +127,7 @@ public actor GCSFEngine: FileSystemEngine {
     private let configuration: EngineConfiguration
     private let journal: SQLiteWritebackJournal?
     private let stagedDirectory: URL?
+    private var lastSyncError: String?
     private var contents: [UInt64: Data] = [:]
     private var symlinkTargets: [UInt64: String] = [:]
     private var refreshingDirectories: [Inode: Task<Void, Error>] = [:]
@@ -445,8 +446,7 @@ public actor GCSFEngine: FileSystemEngine {
         return bytes.count
     }
 
-    public func truncate(_ inode: Inode, to length: Int64) async throws {
-        try rejectWrites()
+    public func truncate(_ inode: Inode, to length: Int64) async throws {        try rejectWrites()
         if length < 0 {
             throw EngineError.posix(EINVAL)
         }
@@ -475,12 +475,30 @@ public actor GCSFEngine: FileSystemEngine {
         try await store.update(updated)
     }
 
+    public func setModified(_ inode: Inode, to date: Date) async throws {
+        try rejectWrites()
+        var record = try await record(inode)
+        if let driveID = record.driveID {
+            _ = try await drive.updateFile(
+                id: driveID,
+                metadata: DriveFileUpdate(name: nil, mimeType: nil, parents: nil, trashed: nil, modified: date)
+            )
+        }
+        record.modified = date
+        try await store.update(record)
+    }
+
     public func synchronize() async throws {
         if let journal {
             do {
                 try await journal.synchronize()
-            } catch let error as POSIXError {
-                throw EngineError.posix(error.code.rawValue)
+                lastSyncError = nil
+            } catch {
+                lastSyncError = String(describing: error)
+                if let error = error as? POSIXError {
+                    throw EngineError.posix(error.code.rawValue)
+                }
+                throw error
             }
             return
         }
@@ -501,6 +519,27 @@ public actor GCSFEngine: FileSystemEngine {
                 pending.append(contentsOf: children.map(\.inode))
             }
         }
+        lastSyncError = nil
+    }
+
+    public func status() async throws -> SessionStatus {
+        var pending = 0
+        var conflicted = 0
+        if let journal {
+            for row in try await journal.records() {
+                switch row.state {
+                case .staged, .journaled: pending += 1
+                case .conflicted: conflicted += 1
+                case .committed: break
+                }
+            }
+        }
+        return SessionStatus(
+            pending: pending,
+            conflicted: conflicted,
+            failed: lastSyncError == nil ? 0 : pending,
+            lastError: lastSyncError
+        )
     }
 
     private func make(
@@ -861,6 +900,7 @@ public actor GCSFEngine: FileSystemEngine {
         var updated = record
         updated.size = size
         updated.durability = .journaled
+        updated.modified = Date()
         try await store.update(updated)
     }
 

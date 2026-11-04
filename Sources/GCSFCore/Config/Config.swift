@@ -128,6 +128,10 @@ public enum ContainerFiles {
     public static func cache(_ container: URL) -> URL {
         container.appending(path: RuntimeBoundary.cacheDirectoryName, directoryHint: .isDirectory)
     }
+
+    public static func control(_ container: URL) -> URL {
+        container.appending(path: RuntimeBoundary.controlFileName, directoryHint: .notDirectory)
+    }
 }
 
 public enum DriveSettingsError: Error, Equatable, Sendable {

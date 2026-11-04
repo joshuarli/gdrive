@@ -36,12 +36,22 @@ extension GCSFCommandEnvironment {
                     }
                 }
                 let engine = LiveSession.production(session: session, container: container, tokens: tokens)
+                let server = ControlServer(container: container, engine: engine)
+                try server.start()
+                defer { server.stop() }
                 try FUSEMount(engine: engine).run(at: mountpoint)
+                server.stop()
                 try waitForAsync {
                     try await engine.synchronize()
                 }
             },
             unmount: CLIUnmount.run,
+            status: {
+                try ControlClient.send("status", container: container, timeout: 10).requireStatus()
+            },
+            sync: {
+                try ControlClient.send("sync", container: container, timeout: 300).requireStatus()
+            },
             openBrowser: { url in
                 let process = Process()
                 process.executableURL = URL(fileURLWithPath: "/usr/bin/open")

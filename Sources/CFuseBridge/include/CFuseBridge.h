@@ -41,6 +41,8 @@ typedef struct {
     uint32_t uid;
     uint32_t gid;
     int64_t new_size;
+    int64_t modified_seconds;
+    int64_t modified_nanoseconds;
 } gcsf_call;
 
 typedef struct {
@@ -57,6 +59,8 @@ typedef void (*gcsf_drain)(void *context);
 typedef struct gcsf_directory_buffer gcsf_directory_buffer;
 
 uint32_t gcsf_rename_noreplace(void);
+uint32_t gcsf_setattr_mtime(void);
+uint32_t gcsf_setattr_mtime_now(void);
 int gcsf_fuse_run(const char *mountpoint, void *context, gcsf_dispatch dispatch, gcsf_drain drain);
 void gcsf_reply_error(void *request, int error);
 void gcsf_reply_attributes(void *request, const gcsf_attributes *attributes);
