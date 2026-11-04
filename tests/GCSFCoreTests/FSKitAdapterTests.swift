@@ -257,47 +257,52 @@ import Testing
         #expect(hits.withLock { $0 } == 1)
     }
 
-    @Test func mountRejectsAPositionalDirectoryAndPersistsOnlyAReturnedURL() throws {
+    @Test func mountRequiresAnExistingDirectoryAndClearsItsLedgerEntry() throws {
         let home = scratchHome()
         defer { try? FileManager.default.removeItem(at: home) }
-        let calls = Mutex<[MountCall]>([])
+        let mountpoint = home.appending(path: "mount", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: mountpoint, withIntermediateDirectories: true)
+        let ledger = SessionMountLedger(container: RuntimeBoundary.groupContainerURL(home: home))
+        let calls = Mutex<[(String, URL)]>([])
         let environment = commandEnvironment(
             home: home,
-            mountSingleVolume: { url, bundleID, options, completion in
-                calls.withLock { $0.append(MountCall(url: url, bundleID: bundleID, options: options)) }
-                completion(URL(fileURLWithPath: "/Volumes/GCSFTest"), nil)
+            mountVolume: { session, url in
+                let stored = try ledger.url(for: session)
+                #expect(stored == url)
+                calls.withLock { $0.append((session, url)) }
             }
         )
-        let positional = GCSFCommandLine.execute(["mount", "-s", "Work", "/tmp/mount"], environment: environment)
-        #expect(positional.code == 2)
+        let absent = GCSFCommandLine.execute(["mount", "-s", "Work"], environment: environment)
+        #expect(absent.code == 2)
         #expect(calls.withLock { $0.isEmpty })
-        let missing = GCSFCommandLine.execute(["umount", "-s", "Work"], environment: environment)
-        #expect(missing.code != 0)
-        #expect(missing.err.contains("no stored URL"))
+        let missing = GCSFCommandLine.execute(
+            ["mount", "-s", "Work", home.appending(path: "missing").path],
+            environment: environment
+        )
+        #expect(missing.code == 1)
+        #expect(missing.err.contains("existing directory"))
+        #expect(calls.withLock { $0.isEmpty })
+        let mounted = GCSFCommandLine.execute(["mount", "-s", "Work", mountpoint.path], environment: environment)
+        #expect(mounted.code == 0)
+        #expect(mounted.out.isEmpty)
+        let recorded = calls.withLock { $0 }
+        #expect(recorded.map { $0.0 } == ["Work"])
+        #expect(recorded.map { $0.1 } == [mountpoint])
+        #expect(try ledger.url(for: "Work") == nil)
         let failed = commandEnvironment(
             home: home,
-            mountSingleVolume: { _, _, _, completion in
-                completion(nil, NSError(domain: "test", code: 7, userInfo: [NSLocalizedDescriptionKey: "identity unavailable"]))
-            }
+            mountVolume: { _, _ in throw POSIXError(.EACCES) }
         )
-        let denied = GCSFCommandLine.execute(["mount", "-s", "Work"], environment: failed)
-        #expect(denied.code != 0)
-        #expect(denied.out.isEmpty)
-        #expect(denied.err.contains("identity unavailable"))
-        let ledger = SessionMountLedger(container: RuntimeBoundary.groupContainerURL(home: home))
+        let denied = GCSFCommandLine.execute(["mount", "-s", "Work", mountpoint.path], environment: failed)
+        #expect(denied.code == 1)
+        #expect(denied.err.contains("Permission denied"))
         #expect(try ledger.url(for: "Work") == nil)
-        #expect(ledger.directory == RuntimeBoundary.groupContainerURL(home: home))
-        let mounted = GCSFCommandLine.execute(["mount", "-s", "Work"], environment: environment)
-        #expect(mounted.code == 0)
-        #expect(mounted.out == "file:///Volumes/GCSFTest\n")
-        #expect(calls.withLock { $0 } == [MountCall(url: try #require(DriveVolumeAddress.url(session: "Work")), bundleID: GCSFMount.extensionBundleIdentifier, options: [])])
-        #expect(try ledger.url(for: "Work") == URL(fileURLWithPath: "/Volumes/GCSFTest"))
-        #expect(ledger.directory.path.hasPrefix(home.path))
+        try ledger.store(mountpoint, for: "Work")
         let removed = Mutex(false)
         let unmounting = commandEnvironment(
             home: home,
             unmount: { url in
-                #expect(url == URL(fileURLWithPath: "/Volumes/GCSFTest"))
+                #expect(url == mountpoint)
                 removed.withLock { $0 = true }
             }
         )
@@ -307,6 +312,7 @@ import Testing
         #expect(try ledger.url(for: "Work") == nil)
         let again = GCSFCommandLine.execute(["umount", "-s", "Work"], environment: unmounting)
         #expect(again.code != 0)
+        #expect(again.err.contains("no stored URL"))
     }
 
     @Test func sessionCommandsLoginLogoutListAndVerify() throws {
@@ -545,12 +551,6 @@ import Testing
     }
 }
 
-private struct MountCall: Equatable {
-    var url: URL
-    var bundleID: String
-    var options: [String]
-}
-
 private func scratchHome() -> URL {
     URL(fileURLWithPath: "/Users/josh/d/gcsf/.work/tmp/cli", isDirectory: true)
         .appending(path: "home-\(UUID().uuidString)", directoryHint: .isDirectory)
@@ -562,12 +562,12 @@ private func commandEnvironment(
     tokenEndpoint: URL = URL(string: "http://127.0.0.1:9/token")!,
     legacyConfigDirectory: URL? = nil,
     openBrowser: @escaping @Sendable (URL) async -> Void = { _ in },
-    mountSingleVolume: @escaping @Sendable (URL, String, [String], @escaping @Sendable (URL?, (any Error)?) -> Void) -> Void = { _, _, _, _ in },
+    mountVolume: @escaping @Sendable (String, URL) throws -> Void = { _, _ in },
     unmount: @escaping @Sendable (URL) throws -> Void = { _ in }
 ) -> GCSFCommandEnvironment {
     GCSFCommandEnvironment(
         container: RuntimeBoundary.groupContainerURL(home: home),
-        mountSingleVolume: mountSingleVolume,
+        mountVolume: mountVolume,
         unmount: unmount,
         openBrowser: openBrowser,
         tokenEndpoint: tokenEndpoint,

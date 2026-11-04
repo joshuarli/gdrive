@@ -53,7 +53,7 @@ import Testing
         try DriveSettingsStore.save(DriveSettings(sessions: ["fixture"]), container: container)
         let environment = GCSFCommandEnvironment(
             container: container,
-            mountSingleVolume: { _, _, _, _ in },
+            mountVolume: { _, _ in },
             unmount: { _ in },
             openBrowser: { _ in },
             tokenEndpoint: URL(string: "http://127.0.0.1:9/token")!,

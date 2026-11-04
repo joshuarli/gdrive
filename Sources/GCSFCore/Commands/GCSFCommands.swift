@@ -1,9 +1,6 @@
+import Darwin
 import Foundation
 import Synchronization
-
-public enum GCSFMount {
-    public static let extensionBundleIdentifier = "com.joshuarli.gcsf.extension"
-}
 
 public struct GCSFCommandResult: Equatable, Sendable {
     public var code: Int32
@@ -19,7 +16,7 @@ public struct GCSFCommandResult: Equatable, Sendable {
 
 public struct GCSFCommandEnvironment: Sendable {
     public var container: URL
-    public var mountSingleVolume: @Sendable (URL, String, [String], @escaping @Sendable (URL?, (any Error)?) -> Void) -> Void
+    public var mountVolume: @Sendable (String, URL) throws -> Void
     public var unmount: @Sendable (URL) throws -> Void
     public var openBrowser: @Sendable (URL) async -> Void
     public var tokenEndpoint: URL
@@ -28,7 +25,7 @@ public struct GCSFCommandEnvironment: Sendable {
 
     public init(
         container: URL,
-        mountSingleVolume: @escaping @Sendable (URL, String, [String], @escaping @Sendable (URL?, (any Error)?) -> Void) -> Void,
+        mountVolume: @escaping @Sendable (String, URL) throws -> Void,
         unmount: @escaping @Sendable (URL) throws -> Void,
         openBrowser: @escaping @Sendable (URL) async -> Void,
         tokenEndpoint: URL,
@@ -36,7 +33,7 @@ public struct GCSFCommandEnvironment: Sendable {
         legacyConfigDirectory: URL
     ) {
         self.container = container
-        self.mountSingleVolume = mountSingleVolume
+        self.mountVolume = mountVolume
         self.unmount = unmount
         self.openBrowser = openBrowser
         self.tokenEndpoint = tokenEndpoint
@@ -57,7 +54,7 @@ public enum GCSFCommandLine {
       logout <session>
       list
       verify <session>
-      mount -s <session>
+      mount -s <session> <mountpoint>
       umount -s <session>
     """
 
@@ -156,8 +153,9 @@ public enum GCSFCommandLine {
     """
 
     private static let mountUsage = """
-    usage: gcsf mount -s <session>
-    the OS returns the mount URL
+    usage: gcsf mount -s <session> <mountpoint>
+    the mountpoint must be an existing directory
+    the command stays in the foreground until the volume is unmounted
 
     """
 
@@ -364,34 +362,28 @@ public enum GCSFCommandLine {
     }
 
     private static func mount(_ args: [String], environment: GCSFCommandEnvironment) -> GCSFCommandResult {
-        guard let session = parsedSession(args) else {
+        guard let (session, mountpoint) = parsedMount(args) else {
             return GCSFCommandResult(code: 2, out: "", err: mountUsage)
         }
-        guard let url = DriveVolumeAddress.url(session: session) else {
-            return GCSFCommandResult(code: 1, out: "", err: "mount: invalid session\n")
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: mountpoint.path, isDirectory: &isDirectory),
+              isDirectory.boolValue else {
+            return GCSFCommandResult(code: 1, out: "", err: "mount: mountpoint must be an existing directory\n")
         }
         let ledger = SessionMountLedger(container: environment.container)
-        let box = Mutex<(URL?, (any Error)?)?>(nil)
-        let once = OnceReply<(URL?, (any Error)?)>()
-        environment.mountSingleVolume(url, GCSFMount.extensionBundleIdentifier, []) { mounted, error in
-            once.send((mounted, error)) { result in
-                box.withLock { $0 = result }
-            }
-        }
-        while box.withLock({ $0 == nil }) {
-            RunLoop.current.run(mode: .default, before: Date(timeIntervalSinceNow: 0.05))
-        }
-        let result = box.withLock { $0 }
-        guard let mounted = result?.0, result?.1 == nil else {
-            let message = (result?.1 as NSError?)?.localizedDescription ?? "mount failed"
-            return GCSFCommandResult(code: 1, out: "", err: "mount: \(message)\n")
+        do {
+            try ledger.store(mountpoint, for: session)
+        } catch {
+            return GCSFCommandResult(code: 1, out: "", err: "mount: failed to store \(mountpoint.path): \(error)\n")
         }
         do {
-            try ledger.store(mounted, for: session)
+            try environment.mountVolume(session, mountpoint)
         } catch {
-            return GCSFCommandResult(code: 1, out: "", err: "mount: failed to store \(mounted.absoluteString): \(error)\n")
+            try? ledger.remove(session)
+            return GCSFCommandResult(code: 1, out: "", err: "mount: \(publicMessage(error))\n")
         }
-        return GCSFCommandResult(code: 0, out: mounted.absoluteString + "\n", err: "")
+        try? ledger.remove(session)
+        return GCSFCommandResult(code: 0, out: "", err: "")
     }
 
     private static func umount(_ args: [String], environment: GCSFCommandEnvironment) -> GCSFCommandResult {
@@ -415,6 +407,29 @@ public enum GCSFCommandLine {
             return GCSFCommandResult(code: 1, out: "", err: "umount: \(error)\n")
         }
         return GCSFCommandResult(code: 0, out: "", err: "")
+    }
+
+    private static func parsedMount(_ args: [String]) -> (String, URL)? {
+        var session: String?
+        var positionals: [String] = []
+        var index = 0
+        while index < args.count {
+            let arg = args[index]
+            if arg == "-s" {
+                guard index + 1 < args.count, session == nil else { return nil }
+                index += 1
+                let value = args[index]
+                if value.isEmpty { return nil }
+                session = value
+            } else if arg.hasPrefix("-") {
+                return nil
+            } else {
+                positionals.append(arg)
+            }
+            index += 1
+        }
+        guard let session, positionals.count == 1, positionals[0].isEmpty == false else { return nil }
+        return (session, URL(fileURLWithPath: positionals[0], isDirectory: true))
     }
 
     private static func parsedSession(_ args: [String]) -> String? {
@@ -486,6 +501,9 @@ public enum GCSFCommandLine {
     }
 
     private static func publicMessage(_ error: Error) -> String {
+        if let error = error as? POSIXError {
+            return String(cString: strerror(error.code.rawValue))
+        }
         if let error = error as? DriveSettingsError {
             switch error {
             case .missing:

@@ -39,7 +39,7 @@ let package = Package(
         ),
         .executableTarget(
             name: "gcsf-cli",
-            dependencies: ["GCSFCore", "GCSFLegacyFSKit"],
+            dependencies: ["GCSFCore", "GCSFFUSE"],
             exclude: ["gcsf-cli.entitlements"],
             swiftSettings: strict
         ),

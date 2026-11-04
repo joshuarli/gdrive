@@ -1,13 +1,14 @@
+import AppKit
 import Foundation
 import GCSFCore
-import GCSFLegacyFSKit
+import GCSFFUSE
 
 @main
 struct GCSFCLI {
     static func main() {
         let result = GCSFCommandLine.execute(
             Array(CommandLine.arguments.dropFirst()),
-            environment: .live(unmount: CLIUnmount.run)
+            environment: .live()
         )
         if result.out.isEmpty == false {
             FileHandle.standardOutput.write(Data(result.out.utf8))
@@ -16,6 +17,30 @@ struct GCSFCLI {
             FileHandle.standardError.write(Data(result.err.utf8))
         }
         exit(result.code)
+    }
+}
+
+extension GCSFCommandEnvironment {
+    static func live() -> GCSFCommandEnvironment {
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        let container = RuntimeBoundary.groupContainerURL(home: home)
+        let tokens = UserKeychainRefreshTokenStore()
+        return GCSFCommandEnvironment(
+            container: container,
+            mountVolume: { session, mountpoint in
+                let engine = LiveSession.production(session: session, container: container, tokens: tokens)
+                try FUSEMount(engine: engine).run(at: mountpoint)
+            },
+            unmount: CLIUnmount.run,
+            openBrowser: { url in
+                await MainActor.run {
+                    _ = NSWorkspace.shared.open(url)
+                }
+            },
+            tokenEndpoint: OAuthDrive.tokenEndpoint,
+            tokens: tokens,
+            legacyConfigDirectory: home.appending(path: ".config/gcsf", directoryHint: .isDirectory)
+        )
     }
 }
 
