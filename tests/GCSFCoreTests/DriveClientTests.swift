@@ -329,33 +329,34 @@ struct DriveClientTests {
         let recorder = RequestLog()
         let server = try FixtureServer { request in
             recorder.add(request)
-            let body = Data("{\"rootFolderId\":\"root-1\",\"user\":{\"emailAddress\":\"u@example.com\"}}".utf8)
-            return FixtureResponse(status: 200, body: body)
+            if request.path == "/drive/v3/about" {
+                guard request.query["fields"] == "user(emailAddress)" else { return FixtureResponse(status: 400) }
+                return FixtureResponse(status: 200, body: Data("{\"user\":{\"emailAddress\":\"u@example.com\"}}".utf8))
+            }
+            guard request.path == "/drive/v3/files/root", request.query["fields"] == "id" else {
+                return FixtureResponse(status: 400)
+            }
+            return FixtureResponse(status: 200, body: Data("{\"id\":\"root-1\"}".utf8))
         }
         defer { server.stop() }
         let client = makeClient(port: server.port, extraRetries: 0)
         let about = try await client.about()
         #expect(about == DriveAbout(rootFolderID: DriveID(rawValue: "root-1"), userEmail: "u@example.com"))
-        #expect(recorder.all().first?.path == "/drive/v3/about")
-        #expect(recorder.all().first?.query["fields"] == "rootFolderId,user(emailAddress)")
+        #expect(recorder.all().map(\.path) == ["/drive/v3/about", "/drive/v3/files/root"])
     }
 
-    @Test func aboutMissingRootUsesADedicatedRequest() async throws {
-        let recorder = RequestLog()
+    @Test func aboutRejectsMissingRootID() async throws {
         let server = try FixtureServer { request in
-            recorder.add(request)
             if request.path == "/drive/v3/about" {
                 return FixtureResponse(status: 200, body: Data("{\"user\":{\"emailAddress\":\"u@example.com\"}}".utf8))
             }
-            #expect(request.path == "/drive/v3/files/root")
-            #expect(request.query["fields"] == "id")
-            return FixtureResponse(status: 200, body: Data("{\"id\":\"root-from-files\"}".utf8))
+            return FixtureResponse(status: 200, body: Data("{}".utf8))
         }
         defer { server.stop() }
         let client = makeClient(port: server.port, extraRetries: 0)
-        let about = try await client.about()
-        #expect(about == DriveAbout(rootFolderID: DriveID(rawValue: "root-from-files"), userEmail: "u@example.com"))
-        #expect(recorder.all().map(\.path) == ["/drive/v3/about", "/drive/v3/files/root"])
+        await #expect(throws: DriveClientError.missingRootID) {
+            _ = try await client.about()
+        }
     }
 
     @Test func getFileMapsVersionFixtureAliasOntoHeadRevision() async throws {

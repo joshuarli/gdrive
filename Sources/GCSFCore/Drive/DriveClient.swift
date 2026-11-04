@@ -273,16 +273,13 @@ public actor DriveClient: DriveBackend {
     public func about() async throws -> DriveAbout {
         let target = try endpoint(
             path: "/drive/v3/about",
-            query: [URLQueryItem(name: "fields", value: "rootFolderId,user(emailAddress)")]
+            query: [URLQueryItem(name: "fields", value: "user(emailAddress)")]
         )
         let (_, data) = try await execute(acceptable: [200]) { token in
             self.jsonRequest(url: target, method: "GET", token: token, body: nil)
         }
         let object = try jsonObject(data, context: "about")
         let email = try userEmail(object["user"])
-        if let root = try optionalString(object["rootFolderId"], context: "about"), !root.isEmpty {
-            return DriveAbout(rootFolderID: DriveID(rawValue: root), userEmail: email)
-        }
         let rootTarget = try endpoint(
             path: "/drive/v3/files/root",
             query: [URLQueryItem(name: "fields", value: "id")]
