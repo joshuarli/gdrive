@@ -1,0 +1,77 @@
+#!/bin/bash
+set -euo pipefail
+root=$(cd "$(dirname "$0")/../.." && pwd)
+if [[ $# != 2 ]]; then
+    echo "usage: $0 <session> <mount_point>" >&2
+    exit 2
+fi
+session=$1
+mountpoint=$2
+gcsf=${GCSF_BIN:-"$root/.build/debug/gcsf"}
+name="gcsf-live-$(date +%Y%m%d-%H%M%S)-$$"
+pid=
+mkdir -p "$mountpoint"
+
+mounted() {
+    /sbin/mount | grep -Fq " on $mountpoint ("
+}
+
+start() {
+    "$gcsf" mount -s "$session" "$mountpoint" &
+    pid=$!
+    for _ in $(seq 1 160); do
+        if mounted; then
+            return 0
+        fi
+        if ! kill -0 "$pid" 2>/dev/null; then
+            break
+        fi
+        sleep 0.25
+    done
+    echo "mount did not start" >&2
+    return 1
+}
+
+stop() {
+    if mounted; then
+        /usr/sbin/diskutil unmount "$mountpoint" >/dev/null 2>&1 || /sbin/umount -f "$mountpoint"
+    fi
+    if [[ -n "$pid" ]]; then
+        local status=0
+        wait "$pid" || status=$?
+        pid=
+        return "$status"
+    fi
+}
+
+cleanup() {
+    if mounted; then
+        if [[ -d "$mountpoint/$name" ]]; then
+            rm -rf "$mountpoint/$name" 2>/dev/null || true
+        fi
+        /sbin/umount -f "$mountpoint" >/dev/null 2>&1 || true
+    fi
+}
+trap cleanup EXIT
+
+start
+directory="$mountpoint/$name"
+mkdir "$directory"
+printf 'gcsf live round trip' > "$directory/note.txt"
+expected='gcsf live round trip'
+[[ $(cat "$directory/note.txt") == "$expected" ]]
+printf 'replacement' > "$directory/victim.txt"
+mv "$directory/note.txt" "$directory/victim.txt"
+[[ $(cat "$directory/victim.txt") == "$expected" ]]
+[[ ! -e "$directory/note.txt" ]]
+stop
+
+start
+[[ $(cat "$directory/victim.txt") == "$expected" ]]
+printf 'second write' > "$directory/added.txt"
+[[ $(cat "$directory/added.txt") == 'second write' ]]
+rm -rf "$directory"
+[[ ! -e "$directory" ]]
+stop
+
+echo "mounted read, write, replacement rename, remount, and removal passed for $name"
