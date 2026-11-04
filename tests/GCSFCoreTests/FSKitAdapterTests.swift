@@ -419,6 +419,7 @@ import Testing
         #expect(guided.out.contains("https://console.cloud.google.com/auth/overview"))
         #expect(guided.out.contains("https://www.googleapis.com/auth/drive"))
         #expect(guided.out.contains("Desktop app"))
+        #expect(guided.out.contains("You do not need to enter an authorized redirect URI"))
         #expect(seen.withLock { $0.map(\.absoluteString) } == [
             "https://console.cloud.google.com/apis/library/drive.googleapis.com"
         ])

@@ -141,7 +141,9 @@ public enum GCSFCommandLine {
        https://www.googleapis.com/auth/drive
        Save. The scope list hides this scope. Paste it.
 
-    6. Clients. Create a client. Choose the application type Desktop app. Name it gcsf. Create it, then download the JSON file. A Web application client rejects the local redirect.
+    6. Clients. Create a client. Choose the application type Desktop app and give it any name, such as gcsf.
+       You do not need to enter an authorized redirect URI. If Google asks for one, check that you did not select Web application.
+       GCSF handles the redirect using a local 127.0.0.1 address. Create the client, then download the JSON file.
 
     7. Install that file, then sign in:
        gcsf setup ~/Downloads/client_secret_….json
