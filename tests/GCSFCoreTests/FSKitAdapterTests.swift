@@ -284,7 +284,7 @@ import Testing
         #expect(denied.code != 0)
         #expect(denied.out.isEmpty)
         #expect(denied.err.contains("identity unavailable"))
-        let ledger = SessionMountLedger(home: home)
+        let ledger = SessionMountLedger(container: RuntimeBoundary.groupContainerURL(home: home))
         #expect(try ledger.url(for: "Work") == nil)
         #expect(ledger.directory == RuntimeBoundary.groupContainerURL(home: home))
         let mounted = GCSFCommandLine.execute(["mount", "-s", "Work"], environment: environment)
@@ -566,7 +566,7 @@ private func commandEnvironment(
     unmount: @escaping @Sendable (URL) throws -> Void = { _ in }
 ) -> GCSFCommandEnvironment {
     GCSFCommandEnvironment(
-        home: home,
+        container: RuntimeBoundary.groupContainerURL(home: home),
         mountSingleVolume: mountSingleVolume,
         unmount: unmount,
         openBrowser: openBrowser,

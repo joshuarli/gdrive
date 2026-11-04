@@ -41,6 +41,25 @@ import Testing
         #expect(try Data(contentsOf: DriveSettingsStore.fileURL(container: container)) == config)
     }
 
+
+    @Test func commandListUsesTheSuppliedStateDirectory() throws {
+        let container = FileManager.default.temporaryDirectory.appending(path: "gcsf-commands-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: container) }
+        try DriveSettingsStore.save(DriveSettings(sessions: ["fixture"]), container: container)
+        let environment = GCSFCommandEnvironment(
+            container: container,
+            mountSingleVolume: { _, _, _, _ in },
+            unmount: { _ in },
+            openBrowser: { _ in },
+            tokenEndpoint: URL(string: "http://127.0.0.1:9/token")!,
+            tokens: SessionTokens(),
+            legacyConfigDirectory: container.appending(path: "legacy")
+        )
+        let result = GCSFCommandLine.execute(["list"], environment: environment)
+        #expect(result.code == 0)
+        #expect(result.out == "fixture\n")
+    }
+
 }
 
 private struct SessionTokens: RefreshTokenStore {

@@ -1,11 +1,10 @@
-import GCSFCore
 import Foundation
 
 public struct SessionMountLedger: Sendable {
     public let directory: URL
 
-    public init(home: URL) {
-        directory = RuntimeBoundary.groupContainerURL(home: home)
+    public init(container: URL) {
+        directory = container
     }
 
     public func url(for session: String) throws -> URL? {

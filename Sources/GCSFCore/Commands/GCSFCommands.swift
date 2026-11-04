@@ -1,7 +1,4 @@
-import GCSFCore
-import AppKit
 import Foundation
-import FSKit
 import Synchronization
 
 public enum GCSFMount {
@@ -21,7 +18,7 @@ public struct GCSFCommandResult: Equatable, Sendable {
 }
 
 public struct GCSFCommandEnvironment: Sendable {
-    public var home: URL
+    public var container: URL
     public var mountSingleVolume: @Sendable (URL, String, [String], @escaping @Sendable (URL?, (any Error)?) -> Void) -> Void
     public var unmount: @Sendable (URL) throws -> Void
     public var openBrowser: @Sendable (URL) async -> Void
@@ -30,7 +27,7 @@ public struct GCSFCommandEnvironment: Sendable {
     public var legacyConfigDirectory: URL
 
     public init(
-        home: URL,
+        container: URL,
         mountSingleVolume: @escaping @Sendable (URL, String, [String], @escaping @Sendable (URL?, (any Error)?) -> Void) -> Void,
         unmount: @escaping @Sendable (URL) throws -> Void,
         openBrowser: @escaping @Sendable (URL) async -> Void,
@@ -38,7 +35,7 @@ public struct GCSFCommandEnvironment: Sendable {
         tokens: any RefreshTokenStore,
         legacyConfigDirectory: URL
     ) {
-        self.home = home
+        self.container = container
         self.mountSingleVolume = mountSingleVolume
         self.unmount = unmount
         self.openBrowser = openBrowser
@@ -47,30 +44,7 @@ public struct GCSFCommandEnvironment: Sendable {
         self.legacyConfigDirectory = legacyConfigDirectory
     }
 
-    public static func live(unmount: @escaping @Sendable (URL) throws -> Void) -> GCSFCommandEnvironment {
-        let home = FileManager.default.homeDirectoryForCurrentUser
-        return GCSFCommandEnvironment(
-            home: home,
-            mountSingleVolume: { url, bundleID, options, completion in
-                let resource = FSGenericURLResource(url: url)
-                FSClient.shared.mountSingleVolume(
-                    resource: resource,
-                    bundleID: bundleID,
-                    options: options,
-                    completionHandler: completion
-                )
-            },
-            unmount: unmount,
-            openBrowser: { url in
-                await MainActor.run {
-                    _ = NSWorkspace.shared.open(url)
-                }
-            },
-            tokenEndpoint: OAuthDrive.tokenEndpoint,
-            tokens: KeychainRefreshTokenStore(),
-            legacyConfigDirectory: home.appending(path: ".config/gcsf", directoryHint: .isDirectory)
-        )
-    }
+
 }
 
 public enum GCSFCommandLine {
@@ -238,7 +212,7 @@ public enum GCSFCommandLine {
                 err: "setup: Google blocks this shared client. Create a Desktop client in your own project.\n"
             )
         }
-        let container = RuntimeBoundary.groupContainerURL(home: environment.home)
+        let container = environment.container
         var settings: DriveSettings
         do {
             settings = try DriveSettingsStore.load(container: container)
@@ -274,7 +248,7 @@ public enum GCSFCommandLine {
             return GCSFCommandResult(code: 2, out: "", err: logoutUsage)
         }
         return run("logout") {
-            let container = RuntimeBoundary.groupContainerURL(home: environment.home)
+            let container = environment.container
             var settings: DriveSettings
             do {
                 settings = try DriveSettingsStore.load(container: container)
@@ -294,7 +268,7 @@ public enum GCSFCommandLine {
         guard args.isEmpty else {
             return GCSFCommandResult(code: 2, out: "", err: listUsage)
         }
-        let container = RuntimeBoundary.groupContainerURL(home: environment.home)
+        let container = environment.container
         let settings: DriveSettings
         do {
             settings = try DriveSettingsStore.load(container: container)
@@ -312,7 +286,7 @@ public enum GCSFCommandLine {
             return GCSFCommandResult(code: 2, out: "", err: verifyUsage)
         }
         return run("verify") {
-            let container = RuntimeBoundary.groupContainerURL(home: environment.home)
+            let container = environment.container
             let settings: DriveSettings
             do {
                 settings = try DriveSettingsStore.load(container: container)
@@ -340,7 +314,7 @@ public enum GCSFCommandLine {
     }
 
     private static func performLogin(session: String, environment: GCSFCommandEnvironment) async throws {
-        let container = RuntimeBoundary.groupContainerURL(home: environment.home)
+        let container = environment.container
         var settings: DriveSettings
         do {
             settings = try await loadSettings(environment: environment)
@@ -371,7 +345,7 @@ public enum GCSFCommandLine {
     }
 
     private static func loadSettings(environment: GCSFCommandEnvironment) async throws -> DriveSettings {
-        let container = RuntimeBoundary.groupContainerURL(home: environment.home)
+        let container = environment.container
         do {
             return try DriveSettingsStore.load(container: container)
         } catch let error as DriveSettingsError {
@@ -396,7 +370,7 @@ public enum GCSFCommandLine {
         guard let url = DriveVolumeAddress.url(session: session) else {
             return GCSFCommandResult(code: 1, out: "", err: "mount: invalid session\n")
         }
-        let ledger = SessionMountLedger(home: environment.home)
+        let ledger = SessionMountLedger(container: environment.container)
         let box = Mutex<(URL?, (any Error)?)?>(nil)
         let once = OnceReply<(URL?, (any Error)?)>()
         environment.mountSingleVolume(url, GCSFMount.extensionBundleIdentifier, []) { mounted, error in
@@ -424,7 +398,7 @@ public enum GCSFCommandLine {
         guard let session = parsedSession(args) else {
             return GCSFCommandResult(code: 2, out: "", err: umountUsage)
         }
-        let ledger = SessionMountLedger(home: environment.home)
+        let ledger = SessionMountLedger(container: environment.container)
         let stored: URL?
         do {
             stored = try ledger.url(for: session)

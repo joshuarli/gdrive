@@ -78,6 +78,6 @@ The implementation changes the public engine protocol, `fsync` and timestamp beh
 ## Reference
 
 - Engine protocol: `Sources/GCSFCore/Contract/FileSystemEngine.swift`. Engine, live assembly and journal: `Sources/GCSFCore/Engine/Engine.swift`, `Sources/GCSFCore/Engine/LiveSession.swift`, and `Sources/GCSFCore/Writeback/Writeback.swift`.
-- Existing frontend and command reference: `Sources/GCSFLegacyFSKit/GCSFVolume.swift`, `Sources/GCSFLegacyFSKit/GCSFCommands.swift`, and `tests/GCSFCoreTests/FSKitAdapterTests.swift`.
+- Existing frontend and command reference: `Sources/GCSFLegacyFSKit/GCSFVolume.swift`, `Sources/GCSFCore/Commands/GCSFCommands.swift`, and `tests/GCSFCoreTests/FSKitAdapterTests.swift`.
 - State and secrets: `Sources/GCSFCore/Contract/RuntimeBoundary.swift` and `Sources/GCSFCore/Auth/Auth.swift`. Runtime and test limitations: `docs/runtime-contract.md` and `tests/integration/README.md`.
 - macFUSE 5.5.0 provides libfuse3 3.18.3 and documents the [FSKit close and fsync limits](https://macfuse.github.io/2026/10/17/macfuse-5.5.0.html). The [backend limitations](https://github.com/macfuse/macfuse/wiki/FUSE-Backends) also exclude FUSE notifications on FSKit.
