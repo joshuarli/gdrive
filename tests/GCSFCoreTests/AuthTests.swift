@@ -7,19 +7,6 @@ import Testing
 @testable import GCSFCore
 
 struct AuthTests {
-    @Test func keychainQueryUsesTheSharedGroup() {
-        let account = "primary"
-        let query = RefreshTokenQuery.attributes(account: account)
-        #expect(query.count == 7)
-        #expect(query[kSecClass as String] as? String == (kSecClassGenericPassword as String))
-        #expect(query[kSecUseDataProtectionKeychain as String] as? Bool == true)
-        #expect(query[kSecAttrAccessGroup as String] as? String == RuntimeBoundary.sharedGroupIdentifier)
-        #expect(query[kSecAttrService as String] as? String == RuntimeBoundary.keychainService)
-        #expect(query[kSecAttrAccount as String] as? String == account)
-        #expect(query[kSecAttrAccessible as String] as? String == (kSecAttrAccessibleAfterFirstUnlock as String))
-        #expect(query[kSecAttrSynchronizable as String] as? Bool == false)
-    }
-
     @Test func loginUsesPKCEAndStoresOnlyTheRefreshToken() async throws {
         let tokens = AuthMemoryTokens()
         let recorded = RecordedHTTP { _ in

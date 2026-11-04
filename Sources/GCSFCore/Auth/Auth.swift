@@ -3,20 +3,6 @@ import Darwin
 import Foundation
 import Security
 
-public enum RefreshTokenQuery {
-    public static func attributes(account: String) -> [String: Any] {
-        [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecUseDataProtectionKeychain as String: true,
-            kSecAttrAccessGroup as String: RuntimeBoundary.sharedGroupIdentifier,
-            kSecAttrService as String: RuntimeBoundary.keychainService,
-            kSecAttrAccount as String: account,
-            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlock,
-            kSecAttrSynchronizable as String: false,
-        ]
-    }
-}
-
 public protocol RefreshTokenStore: Sendable {
     func load(session: String) async throws -> String?
     func store(session: String, refreshToken: String) async throws
@@ -26,53 +12,6 @@ public protocol RefreshTokenStore: Sendable {
 public enum KeychainStoreError: Error, Equatable, Sendable {
     case status(OSStatus)
     case unreadable
-}
-
-public struct KeychainRefreshTokenStore: RefreshTokenStore {
-    public init() {}
-
-    public func load(session: String) async throws -> String? {
-        var query = RefreshTokenQuery.attributes(account: session)
-        query[kSecReturnData as String] = true
-        query[kSecMatchLimit as String] = kSecMatchLimitOne
-        var result: CFTypeRef?
-        let status = SecItemCopyMatching(query as CFDictionary, &result)
-        switch status {
-        case errSecSuccess:
-            guard let data = result as? Data, let token = String(data: data, encoding: .utf8), !token.isEmpty else {
-                throw KeychainStoreError.unreadable
-            }
-            return token
-        case errSecItemNotFound:
-            return nil
-        default:
-            throw KeychainStoreError.status(status)
-        }
-    }
-
-    public func store(session: String, refreshToken: String) async throws {
-        guard let data = refreshToken.data(using: .utf8), !refreshToken.isEmpty else {
-            throw KeychainStoreError.unreadable
-        }
-        let base = RefreshTokenQuery.attributes(account: session)
-        let deleted = SecItemDelete(base as CFDictionary)
-        guard deleted == errSecSuccess || deleted == errSecItemNotFound else {
-            throw KeychainStoreError.status(deleted)
-        }
-        var query = base
-        query[kSecValueData as String] = data
-        let status = SecItemAdd(query as CFDictionary, nil)
-        guard status == errSecSuccess else {
-            throw KeychainStoreError.status(status)
-        }
-    }
-
-    public func remove(session: String) async throws {
-        let status = SecItemDelete(RefreshTokenQuery.attributes(account: session) as CFDictionary)
-        guard status == errSecSuccess || status == errSecItemNotFound else {
-            throw KeychainStoreError.status(status)
-        }
-    }
 }
 
 public struct OAuthClient: Sendable, Equatable {

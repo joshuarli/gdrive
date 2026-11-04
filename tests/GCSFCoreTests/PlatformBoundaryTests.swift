@@ -88,6 +88,16 @@ import Testing
         #expect(synced.isClean)
     }
 
+    @Test func controlClientReportsNotMountedWithoutAServer() throws {
+        let container = URL(fileURLWithPath: "/Users/josh/d/gcsf/.work/tmp/control", isDirectory: true)
+            .appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: container) }
+        try FileManager.default.createDirectory(at: container, withIntermediateDirectories: true)
+        #expect(throws: ControlError.notMounted) {
+            try ControlClient.send("status", container: container, timeout: 2)
+        }
+    }
+
 
     @Test func commandListUsesTheSuppliedStateDirectory() throws {
         let container = FileManager.default.temporaryDirectory.appending(path: "gcsf-commands-\(UUID().uuidString)")

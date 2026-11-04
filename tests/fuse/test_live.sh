@@ -10,6 +10,8 @@ mountpoint=$2
 gcsf=${GCSF_BIN:-"$root/.build/debug/gcsf"}
 name="gcsf-live-$(date +%Y%m%d-%H%M%S)-$$"
 pid=
+fresh_home="$root/.work/tmp/lv"
+rm -rf "$fresh_home"
 mkdir -p "$mountpoint"
 
 mounted() {
@@ -17,7 +19,8 @@ mounted() {
 }
 
 start() {
-    "$gcsf" mount -s "$session" "$mountpoint" &
+    local user_home=${1:-$HOME}
+    CFFIXED_USER_HOME="$user_home" "$gcsf" mount -s "$session" "$mountpoint" &
     pid=$!
     for _ in $(seq 1 160); do
         if mounted; then
@@ -51,6 +54,7 @@ cleanup() {
         fi
         /sbin/umount -f "$mountpoint" >/dev/null 2>&1 || true
     fi
+    rm -rf "$fresh_home"
 }
 trap cleanup EXIT
 
@@ -71,6 +75,16 @@ mv "$directory/note.txt" "$directory/victim.txt"
 [[ ! -e "$directory/note.txt" ]]
 stop
 
+container="$fresh_home/Library/Group Containers/group.com.joshuarli.gcsf"
+mkdir -p "$container"
+cp "$HOME/Library/Group Containers/group.com.joshuarli.gcsf/config.json" "$container/config.json"
+start "$fresh_home"
+ls "$mountpoint" >/dev/null
+[[ $(cat "$directory/victim.txt") == "$expected" ]]
+[[ $(stat -f '%Sm' -t '%Y-%m-%d %H:%M:%S' "$directory/victim.txt") == '2026-01-01 01:01:01' ]]
+stop
+rm -rf "$fresh_home"
+
 start
 [[ $(cat "$directory/victim.txt") == "$expected" ]]
 [[ $(stat -f '%Sm' -t '%Y-%m-%d %H:%M:%S' "$directory/victim.txt") == '2026-01-01 01:01:01' ]]
@@ -80,4 +94,4 @@ rm -rf "$directory"
 [[ ! -e "$directory" ]]
 stop
 
-echo "mounted read, write, status, sync, mtime, replacement rename, remount, and removal passed for $name"
+echo "mounted read, write, status, sync, mtime, replacement rename, fresh-import restart, and removal passed for $name"

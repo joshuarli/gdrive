@@ -2,7 +2,6 @@ import Foundation
 
 public enum RuntimeBoundary {
     public static let sharedGroupIdentifier = "group.com.joshuarli.gcsf"
-    public static let keychainService = "com.joshuarli.gcsf"
     public static let configFileName = "config.json"
     public static let indexFileName = "index.sqlite"
     public static let journalFileName = "writeback-journal.sqlite"

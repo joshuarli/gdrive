@@ -16,7 +16,6 @@ let package = Package(
     products: [
         .library(name: "GCSFCore", targets: ["GCSFCore"]),
         .library(name: "GCSFFUSE", targets: ["GCSFFUSE"]),
-        .library(name: "GCSFLegacyFSKit", targets: ["GCSFLegacyFSKit"]),
         .executable(name: "gcsf", targets: ["gcsf-cli"]),
         .executable(name: "gcsf-fuse-fixture", targets: ["gcsf-fuse-fixture"]),
         .library(name: "GCSFTestSupport", targets: ["GCSFTestSupport"]),
@@ -32,15 +31,9 @@ let package = Package(
                 .linkedLibrary("sqlite3"),
             ]
         ),
-        .target(
-            name: "GCSFLegacyFSKit",
-            dependencies: ["GCSFCore"],
-            swiftSettings: strict
-        ),
         .executableTarget(
             name: "gcsf-cli",
             dependencies: ["GCSFCore", "GCSFFUSE"],
-            exclude: ["gcsf-cli.entitlements"],
             swiftSettings: strict
         ),
         .executableTarget(
@@ -56,7 +49,7 @@ let package = Package(
         ),
         .testTarget(
             name: "GCSFCoreTests",
-            dependencies: ["GCSFCore", "GCSFLegacyFSKit", "GCSFTestSupport", "GCSFFUSE"],
+            dependencies: ["GCSFCore", "GCSFTestSupport", "GCSFFUSE"],
             swiftSettings: strict
         ),
     ],

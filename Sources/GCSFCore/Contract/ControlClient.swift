@@ -30,10 +30,12 @@ public struct ControlResponse: Codable, Sendable {
 
 public enum ControlError: Error, Equatable, LocalizedError, Sendable {
     case failed(String)
+    case notMounted
 
     public var errorDescription: String? {
         switch self {
         case .failed(let message): message
+        case .notMounted: "not mounted"
         }
     }
 }
@@ -53,7 +55,11 @@ public enum ControlClient {
         setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &limit, socklen_t(MemoryLayout<timeval>.size))
         try socketAddress(path) { pointer, length in
             guard connect(fd, pointer, length) == 0 else {
-                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+                let code = POSIXErrorCode(rawValue: errno) ?? .EIO
+                if code == .ENOENT || code == .ECONNREFUSED {
+                    throw ControlError.notMounted
+                }
+                throw POSIXError(code)
             }
         }
         let request = try JSONEncoder().encode(ControlRequest(command: command))

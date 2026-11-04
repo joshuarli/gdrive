@@ -1,30 +1,76 @@
 # GCSF
 
-GCSF is a macOS filesystem for a Google Drive account, implemented with FSKit.
+GCSF is a macOS FUSE filesystem for a Google Drive account. It mounts through macFUSE's FSKit backend, runs as your user in the foreground, and needs no paid Apple developer team, kernel extension, or security downgrade.
 
-The native mount has not been verified with a signed extension. The checked-in build disables signing, and the repository does not currently provide a signed installer. Mounting requires Apple provisioning for `com.apple.developer.fskit.fsmodule` and `com.apple.developer.fskit.mount`.
+## Requirements
+
+- macOS 27 on Apple Silicon.
+- macFUSE 5.5 or later with its FSKit backend available. Install macFUSE normally; do not enable the kernel extension.
+- Xcode 27 and Swift 6.4 to build.
+- `pkg-config` and macFUSE's libfuse3. `pkg-config --modversion fuse3` should report 3.18 or later.
+
+## Build and install
+
+```sh
+make doctor
+make release
+make install INSTALL="$HOME/.local/bin"
+```
+
+`make install` copies `gcsf`, signs it with the local `GCSF Local Signing` identity, and prints the installed path. Set `SIGN_IDENTITY` to use another identity, or `SIGN_IDENTITY=-` for ad-hoc signing. Keep the binary on your `PATH`.
+
+macOS authorizes keychain items by code signature, so rebuilding with a different signature asks for keychain access again. Signing every build with the same identity avoids that. `make sign` signs the debug binary for local tests.
 
 ## Set up and mount
 
-With a signed CLI and registered extension available on macOS 27, run `gcsf login` before setup if you need to migrate legacy settings and tokens. Then run:
-
 ```sh
 gcsf setup
-gcsf setup ~/Downloads/client_secret.json
+gcsf setup ~/Downloads/client_secret_....json
 gcsf login
-gcsf mount -s default
+mkdir -p "$HOME/Volumes/gcsf-default"
+gcsf mount -s default "$HOME/Volumes/gcsf-default"
 ```
 
-`gcsf setup` opens Google Cloud and prints instructions for creating a Desktop OAuth client. Use the downloaded filename in the second command. Google expires refresh tokens after seven days while an OAuth app is in Testing; run `gcsf login` again when needed.
+`gcsf setup` opens the Google Drive API page and prints the steps that create a Desktop OAuth client. Google expires refresh tokens after seven days while an OAuth app is in Testing; run `gcsf login` again when needed.
 
-The default session is named `default`. `gcsf mount` prints the URL returned by macOS. Unmount it with `gcsf umount -s default`. Use `gcsf --help` for the other session commands.
+`gcsf mount` stays in the foreground until unmount. From another terminal:
 
-## Configuration and data
+```sh
+gcsf status
+gcsf sync
+gcsf umount -s default
+```
 
-GCSF stores configuration in `~/Library/Group Containers/group.com.joshuarli.gcsf/config.json` and refresh tokens in the data-protection keychain. Login migrates the legacy `~/.config/gcsf` settings and sessions when the new configuration is absent. Setup creates the new configuration, so it must follow migration.
+`gcsf status` reports pending, committed, conflicted, and failed uploads. `gcsf sync` waits for the writes accepted before it started and exits nonzero while a failed or conflicted upload remains. Unmounting also synchronizes pending writes. A busy unmount may need `umount -f`.
 
-Google Docs, Sheets, Slides, Drawings, and Sites are read-only. When a remote revision has changed, writeback keeps staged bytes and creates a conflict copy. Revision checking does not guarantee race-free overwrites. The live session does not start the change-feed loop, so remote changes may not appear automatically.
+`fsync` and `close` can succeed while an upload is still pending; neither promises remote completion. Use `gcsf sync` when you need Drive to acknowledge the data.
 
-## Help and license
+## Data and security
 
-Report problems in the [issue tracker](https://github.com/joshuarli/gcsf/issues). GCSF is available under the [MIT license](LICENSE).
+GCSF stores configuration, the metadata index, the writeback journal, staged bytes, and the control socket in `~/Library/Group Containers/group.com.joshuarli.gcsf`. Refresh tokens live in your login keychain; `gcsf logout <session>` removes one. The CLI runs unsandboxed as you and requires no entitlements.
+
+The CLI migrates settings and sessions from `~/.config/gcsf` on `gcsf login` when the new configuration is absent. A refresh token stored by the removed FSKit extension in the group keychain is left untouched; run `gcsf login` to store an ordinary-process token.
+
+Google Docs, Sheets, Slides, Drawings, and Sites are read-only. When a remote revision changes, writeback keeps the staged bytes and uploads a conflict copy instead of overwriting the original. Revision checks do not guarantee race-free overwrites. The live session does not run the change-feed loop, so remote changes may not appear automatically.
+
+## Troubleshooting
+
+- `mount: macFUSE mount failed ...` — install macFUSE 5.5 or later, enable its FSKit backend, and run `make doctor`.
+- `status: not mounted` — no mounted process is serving the control socket. Start `gcsf mount`.
+- `umount: no stored URL for <session>` — this CLI did not start that mount, or its ledger entry is gone. Unmount by path with `/sbin/umount` or `diskutil unmount`.
+- Repeated keychain prompts — sign the binary with the same identity each time (`make sign` or `make install`).
+- `Operation not supported` for chmod, hard links, FIFOs, or extended attributes — the engine does not implement those operations; the mounted adapter returns explicit errors.
+
+## Testing
+
+```sh
+make test
+tests/fuse/test_mounted.sh all
+tests/fuse/test_live.sh default "$HOME/Volumes/gcsf-default"
+```
+
+`test_mounted.sh all` uses a fake Drive for the mounted `basic`, `failure`, `parity`, and `durability` suites and the installed-CLI checks. `test_live.sh` modifies only a uniquely named directory on the owner's Drive and removes it before unmounting. `tests/fuse/test_probe.sh` checks the macFUSE mount foundation.
+
+## License
+
+GCSF is available under the [MIT license](LICENSE). macFUSE is a separate external component and is not bundled or redistributed; see its license before redistributing it.

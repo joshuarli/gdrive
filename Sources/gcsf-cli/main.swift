@@ -39,7 +39,11 @@ extension GCSFCommandEnvironment {
                 let server = ControlServer(container: container, engine: engine)
                 try server.start()
                 defer { server.stop() }
-                try FUSEMount(engine: engine).run(at: mountpoint)
+                do {
+                    try FUSEMount(engine: engine).run(at: mountpoint)
+                } catch {
+                    throw MountFailure(underlying: error)
+                }
                 server.stop()
                 try waitForAsync {
                     try await engine.synchronize()
@@ -70,6 +74,14 @@ private struct SessionNotReady: LocalizedError {
 
     var errorDescription: String? {
         "session \(session) is not ready; run gcsf login \(session)"
+    }
+}
+
+private struct MountFailure: LocalizedError {
+    let underlying: Error
+
+    var errorDescription: String? {
+        "macFUSE mount failed: \(underlying.localizedDescription); verify macFUSE 5.5 or later is installed and its FSKit backend is enabled (run make doctor)"
     }
 }
 

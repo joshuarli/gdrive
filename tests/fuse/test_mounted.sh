@@ -1,13 +1,23 @@
 #!/bin/bash
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
-if [[ ( "${1:-}" != "basic" && "${1:-}" != "failure" && "${1:-}" != "parity" && "${1:-}" != "durability" ) || "$#" != 1 ]]; then
-    echo "usage: $0 basic|failure|parity|durability" >&2
+if [[ ( "${1:-}" != "basic" && "${1:-}" != "failure" && "${1:-}" != "parity" && "${1:-}" != "durability" && "${1:-}" != "cli" && "${1:-}" != "all" ) || "$#" != 1 ]]; then
+    echo "usage: $0 basic|failure|parity|durability|cli|all" >&2
     exit 2
 fi
 mkdir -p "$root/.work/tmp"
 export TMPDIR="$root/.work/tmp"
 cd "$root"
+if [[ "$1" == "cli" ]]; then
+    exec bash "$root/tests/fuse/test_cli.sh"
+fi
+if [[ "$1" == "all" ]]; then
+    for mode in basic failure parity durability cli; do
+        "$0" "$mode"
+    done
+    echo "all mounted and CLI checks passed"
+    exit 0
+fi
 swift build --product gcsf-fuse-fixture
 exec python3 - "$root" "$1" <<'PY'
 import errno
