@@ -7,6 +7,10 @@ import GCSFLegacyFSKit
 @main
 struct GCSFExtensionMain: UnaryFileSystemExtension {
     let fileSystem = GCSFFileSystem(makeEngine: { session in
-        LiveSession.production(session: session, tokens: KeychainRefreshTokenStore())
+        LiveSession.production(
+            session: session,
+            container: RuntimeBoundary.groupContainerURL(home: FileManager.default.homeDirectoryForCurrentUser),
+            tokens: KeychainRefreshTokenStore()
+        )
     })
 }

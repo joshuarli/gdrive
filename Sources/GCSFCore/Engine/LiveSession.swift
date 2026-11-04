@@ -1,9 +1,9 @@
 import Foundation
 
 public enum LiveSession {
-    public static func production(session: String, tokens: any RefreshTokenStore) -> any FileSystemEngine {
+    public static func production(session: String, container: URL, tokens: any RefreshTokenStore) -> any FileSystemEngine {
         SessionFront {
-            try await openProduction(session: session, tokens: tokens)
+            try await openProduction(session: session, container: container, tokens: tokens)
         }
     }
 
@@ -18,8 +18,7 @@ public enum LiveSession {
         return try await assemble(container: container, settings: settings, backend: backend)
     }
 
-    private static func openProduction(session: String, tokens: any RefreshTokenStore) async throws -> GCSFEngine {
-        let container = RuntimeBoundary.groupContainerURL(home: FileManager.default.homeDirectoryForCurrentUser)
+    private static func openProduction(session: String, container: URL, tokens: any RefreshTokenStore) async throws -> GCSFEngine {
         let settings = try loadSettings(container)
         try await requireToken(session: session, tokens: tokens)
         guard let document = settings.clientSecret, !document.isEmpty else {

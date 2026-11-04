@@ -24,4 +24,27 @@ import Testing
         #expect(try await store.load(session: "first") == nil)
         #expect(try await store.load(session: "second") == "other")
     }
+
+    @Test func productionSessionUsesTheSuppliedStateDirectory() async throws {
+        let container = FileManager.default.temporaryDirectory.appending(path: "gcsf-session-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: container) }
+        try DriveSettingsStore.save(
+            DriveSettings(clientSecret: "{\"installed\":{\"client_id\":\"cid\",\"client_secret\":\"secret\"}}"),
+            container: container
+        )
+        let config = try Data(contentsOf: DriveSettingsStore.fileURL(container: container))
+        let engine = LiveSession.production(session: "primary", container: container, tokens: SessionTokens())
+        let root = try await engine.attributes(Inode(rawValue: 1))
+        #expect(root.kind == .directory)
+        #expect(FileManager.default.fileExists(atPath: ContainerFiles.index(container).path))
+        #expect(FileManager.default.fileExists(atPath: ContainerFiles.journal(container).path))
+        #expect(try Data(contentsOf: DriveSettingsStore.fileURL(container: container)) == config)
+    }
+
+}
+
+private struct SessionTokens: RefreshTokenStore {
+    func load(session: String) async throws -> String? { "fixture" }
+    func store(session: String, refreshToken: String) async throws {}
+    func remove(session: String) async throws {}
 }
