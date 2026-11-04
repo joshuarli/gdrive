@@ -3,14 +3,19 @@ DD := /Users/josh/d/gcsf/.work/tmp/f1-dd
 INSTALL := /Users/josh/d/gcsf/.work/tmp/f1-install
 export TMPDIR
 
-.PHONY: all build doctor test smoke install mount umount test-live clean
+.PHONY: all build release doctor test smoke install mount umount test-live clean
 
 all: build
 
-build:
+build: SWIFT_CONFIGURATION := debug
+build: XCODE_CONFIGURATION := Debug
+release: SWIFT_CONFIGURATION := release
+release: XCODE_CONFIGURATION := Release
+
+build release:
 	mkdir -p "$(TMPDIR)" "$(DD)"
-	swift build
-	xcodebuild -project GCSF.xcodeproj -scheme GCSFHost -configuration Debug \
+	swift build -c $(SWIFT_CONFIGURATION)
+	xcodebuild -project GCSF.xcodeproj -scheme GCSFHost -configuration $(XCODE_CONFIGURATION) \
 		-destination 'platform=macOS,arch=arm64' \
 		-derivedDataPath "$(DD)" \
 		CODE_SIGNING_ALLOWED=NO \
@@ -30,11 +35,11 @@ smoke:
 	@echo "smoke is parked" >&2
 	@exit 1
 
-install: build
+install: release
 	mkdir -p "$(INSTALL)"
-	cp "$(CURDIR)/.build/debug/gcsf" "$(INSTALL)/gcsf"
+	cp "$(CURDIR)/.build/release/gcsf" "$(INSTALL)/gcsf"
 	rm -rf "$(INSTALL)/GCSFHost.app"
-	cp -R "$(DD)/Build/Products/Debug/GCSFHost.app" "$(INSTALL)/GCSFHost.app"
+	cp -R "$(DD)/Build/Products/Release/GCSFHost.app" "$(INSTALL)/GCSFHost.app"
 
 mount:
 	@echo "mount is parked" >&2
