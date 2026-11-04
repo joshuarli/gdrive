@@ -3,6 +3,19 @@ import Testing
 import GCSFCore
 
 @Suite struct WritebackTests {
+    @Test func stagedWritesRejectSymlinks() async throws {
+        let directory = try scratchDirectory("symlink")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let opened = try openJournal(directory: directory, backend: MemoryDrive())
+        let outside = directory.appending(path: "outside")
+        try Data("kept".utf8).write(to: outside)
+        try FileManager.default.createSymbolicLink(at: stagedFile(directory, "link"), withDestinationURL: outside)
+        await #expect(throws: WritebackError.invalidPath("link")) {
+            try await opened.journal.writeStaged(relativePath: "link", at: 0, bytes: Data("lost".utf8))
+        }
+        #expect(try Data(contentsOf: outside) == Data("kept".utf8))
+    }
+
     @Test func recoveryDeletesUnreferencedStagedBytes() async throws {
         let directory = try scratchDirectory("orphan")
         let backend = MemoryDrive()

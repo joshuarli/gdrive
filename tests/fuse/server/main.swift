@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import GCSFCore
 import GCSFFUSE
@@ -62,6 +63,30 @@ struct FixtureServer {
         ))
         try DriveSettingsStore.save(DriveSettings(), container: container)
         let engine = try await LiveSession.make(session: "fixture", container: container, tokens: FixtureTokens(), backend: drive)
+        if mode == "journal-failure" {
+            let file = try await engine.create(named: "journal", kind: .file, in: Inode(rawValue: 1))
+            guard try await engine.write(file.inode, bytes: Data("accepted".utf8), at: 0) == 8 else { throw POSIXError(.EIO) }
+            var limit = rlimit()
+            guard getrlimit(RLIMIT_FSIZE, &limit) == 0 else { throw POSIXError(.EIO) }
+            limit.rlim_cur = 8
+            signal(SIGXFSZ, SIG_IGN)
+            guard setrlimit(RLIMIT_FSIZE, &limit) == 0 else { throw POSIXError(.EIO) }
+            var rejected = false
+            do {
+                _ = try await engine.write(file.inode, bytes: Data("bad-data".utf8), at: 4)
+            } catch {
+                rejected = true
+            }
+            guard rejected else { throw POSIXError(.EIO) }
+            let recovered = try await engine.read(file.inode, at: 0, length: 8)
+            let staged = try FileManager.default.contentsOfDirectory(atPath: ContainerFiles.staged(container).path)
+            guard !staged.contains(where: { $0.hasPrefix(".staging-") }) else { throw POSIXError(.EIO) }
+            guard recovered == Data("accepted".utf8) else {
+                FileHandle.standardError.write(Data("failed write changed accepted staged bytes: \(String(decoding: recovered, as: UTF8.self))\n".utf8))
+                throw POSIXError(.EIO)
+            }
+            return
+        }
         let fixture = FixtureEngine(base: engine, failWrite: container.appending(path: "fail-write"))
         try FUSEMount(engine: fixture).run(at: mountpoint)
         try await engine.synchronize()

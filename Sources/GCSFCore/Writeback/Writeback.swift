@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import SQLite3
 
@@ -65,15 +66,9 @@ public actor SQLiteWritebackJournal: WritebackJournal {
         if offset < 0 {
             throw POSIXError(.EINVAL)
         }
-        let url = try prepareStagedFile(relativePath)
-        let handle = try FileHandle(forWritingTo: url)
-        do {
+        try mutateStaged(relativePath) { handle in
             try handle.seek(toOffset: UInt64(offset))
             try handle.write(contentsOf: bytes)
-            try handle.close()
-        } catch {
-            try? handle.close()
-            throw error
         }
     }
 
@@ -87,14 +82,8 @@ public actor SQLiteWritebackJournal: WritebackJournal {
         if length < 0 {
             throw POSIXError(.EINVAL)
         }
-        let url = try prepareStagedFile(relativePath)
-        let handle = try FileHandle(forWritingTo: url)
-        do {
+        try mutateStaged(relativePath) { handle in
             try handle.truncate(atOffset: UInt64(length))
-            try handle.close()
-        } catch {
-            try? handle.close()
-            throw error
         }
     }
 
@@ -448,14 +437,46 @@ public actor SQLiteWritebackJournal: WritebackJournal {
         flushing = false
     }
 
-    private func prepareStagedFile(_ relativePath: String) throws -> URL {
-        let url = try stagedFileURL(relativePath)
-        if !FileManager.default.fileExists(atPath: url.path) {
-            guard FileManager.default.createFile(atPath: url.path, contents: nil) else {
-                throw WritebackError.missingStagedFile(relativePath)
+    private func mutateStaged(_ relativePath: String, operation: (FileHandle) throws -> Void) throws {
+        let target = try stagedFileURL(relativePath)
+        let temporary = stagingDirectory.appending(path: ".staging-\(UUID().uuidString)")
+        let manager = FileManager.default
+        do {
+            if manager.fileExists(atPath: target.path) {
+                let values = try target.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+                guard values.isRegularFile == true, values.isSymbolicLink != true else {
+                    throw WritebackError.invalidPath(relativePath)
+                }
+                try manager.copyItem(at: target, to: temporary)
+            } else {
+                guard manager.createFile(atPath: temporary.path, contents: nil) else {
+                    throw WritebackError.missingStagedFile(relativePath)
+                }
             }
+            let handle = try FileHandle(forWritingTo: temporary)
+            do {
+                try operation(handle)
+                try handle.synchronize()
+            } catch {
+                do { try handle.close() }
+                catch { FileHandle.standardError.write(Data("failed to close staged temporary file: \(error)\n".utf8)) }
+                throw error
+            }
+            try handle.close()
+            let renameError: Int32 = temporary.withUnsafeFileSystemRepresentation { source in
+                target.withUnsafeFileSystemRepresentation { destination in
+                    guard let source, let destination else { return EINVAL }
+                    return Darwin.rename(source, destination) == 0 ? 0 : errno
+                }
+            }
+            guard renameError == 0 else { throw POSIXError(POSIXErrorCode(rawValue: renameError) ?? .EIO) }
+        } catch {
+            if manager.fileExists(atPath: temporary.path) {
+                do { try manager.removeItem(at: temporary) }
+                catch { FileHandle.standardError.write(Data("failed to remove staged temporary file: \(error)\n".utf8)) }
+            }
+            throw error
         }
-        return url
     }
 
     private func stagedFileURL(_ relativePath: String) throws -> URL {
