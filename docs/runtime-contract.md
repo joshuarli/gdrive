@@ -1,6 +1,6 @@
 # Runtime contract
 
-The CLI, `GCSFHost.app`, and `GCSFExtension.appex` are separate processes. The host embeds the extension. The CLI and extension access Drive and share the group `group.com.joshuarli.gcsf` for the app container and data-protection keychain. The entitlement files are under `Host/`, `Extension/`, and `Sources/gcsf-cli/`; `make doctor` checks their group identifiers against `RuntimeBoundary`.
+The CLI, `GCSFHost.app`, and `GCSFExtension.appex` are separate processes. The host embeds the extension. The CLI and extension access Drive and share the group `group.com.joshuarli.gcsf` for the app container and data-protection keychain. The entitlement files are under `Host/`, `Extension/`, and `Sources/gcsf-cli/`; `make doctor` checks their group identifiers against `RuntimeBoundary`. `UserKeychainRefreshTokenStore` provides a separate ordinary-process Keychain service; the existing CLI and extension still use the group store.
 
 The extension needs `com.apple.developer.fskit.fsmodule` and the CLI needs `com.apple.developer.fskit.mount`. The checked-in build disables code signing. A signed mount, extension registration, and extension access to the keychain and container have not been verified. `make doctor OPEN_SETTINGS=1` opens the filesystem extensions settings.
 
