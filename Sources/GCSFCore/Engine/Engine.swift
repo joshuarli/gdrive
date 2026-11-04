@@ -129,6 +129,7 @@ public actor GCSFEngine: FileSystemEngine {
     private let stagedDirectory: URL?
     private var contents: [UInt64: Data] = [:]
     private var symlinkTargets: [UInt64: String] = [:]
+    private var refreshingDirectories: [Inode: Task<Void, Error>] = [:]
 
     public init(
         store: SQLiteMetadataStore,
@@ -216,6 +217,45 @@ public actor GCSFEngine: FileSystemEngine {
 
     public func incorporate(_ files: [EngineIncoming], under parent: Inode) async throws -> [EngineItem] {
         try rejectWrites()
+        return try await insertIncoming(files, under: parent)
+    }
+
+    public func refreshDirectory(_ inode: Inode) async throws {
+        if let running = refreshingDirectories[inode] {
+            return try await running.value
+        }
+        let task = Task { try await self.populateDirectory(inode) }
+        refreshingDirectories[inode] = task
+        defer { refreshingDirectories[inode] = nil }
+        try await task.value
+    }
+
+    private func populateDirectory(_ inode: Inode) async throws {
+        let parent = try await directory(inode)
+        guard let driveID = parent.driveID else { return }
+        let escaped = driveID.rawValue.replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "'", with: "\\'")
+        let query = "trashed = false and '\(escaped)' in parents"
+        var token: String?
+        var tokens: Set<String> = []
+        var files: [DriveFile] = []
+        repeat {
+            let page = try await drive.listFiles(query: query, pageToken: token, pageSize: 100)
+            files.append(contentsOf: page.files)
+            token = page.nextPageToken
+            if let token, !tokens.insert(token).inserted { throw EngineError.posix(EIO) }
+        } while token != nil
+        var seen: Set<DriveID> = []
+        var incoming: [EngineIncoming] = []
+        for file in files where seen.insert(file.id).inserted {
+            if try await store.record(driveID: file.id) == nil {
+                incoming.append(EngineIncoming(driveFile: file))
+            }
+        }
+        _ = try await insertIncoming(incoming, under: inode)
+    }
+
+    private func insertIncoming(_ files: [EngineIncoming], under parent: Inode) async throws -> [EngineItem] {
         _ = try await directory(parent)
         let suffixes = try await plan(files, in: parent)
         var items: [EngineItem] = []

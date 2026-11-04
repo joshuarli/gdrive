@@ -130,6 +130,62 @@ import Testing
         #expect(try await store.record(inode: Inode(rawValue: 1))?.driveID == nil)
     }
 
+
+    @Test func liveSessionLoadsExistingDriveDirectoriesWithoutDuplicatingEntries() async throws {
+        let container = FileManager.default.temporaryDirectory.appending(path: "gcsf-list-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: container) }
+        try DriveSettingsStore.save(DriveSettings(readOnly: true), container: container)
+        let backend = FakeDrive(rootFolderID: DriveID(rawValue: "drive-root"))
+        let folder = try await backend.createFile(metadata: DriveFileCreate(
+            name: "folder", mimeType: "application/vnd.google-apps.folder", parents: [DriveID(rawValue: "drive-root")]
+        ))
+        _ = try await backend.multipartUpload(MultipartUploadIntent(
+            existingFileID: nil,
+            metadata: DriveFileCreate(name: "notes", mimeType: "text/plain", parents: [folder.id]),
+            mimeType: "text/plain", body: Data("remote bytes".utf8)
+        ))
+        let engine = try await LiveSession.make(session: "primary", container: container, tokens: SessionTokens(), backend: backend)
+        let frontend: any FileSystemEngine = engine
+        try await frontend.refreshDirectory(Inode(rawValue: 1))
+        let first = try await frontend.lookup(named: "folder", in: Inode(rawValue: 1))
+        try await engine.refreshDirectory(Inode(rawValue: 1))
+        let second = try await engine.lookup(named: "folder", in: Inode(rawValue: 1))
+        #expect(first.inode == second.inode)
+        let root = try await engine.enumerate(directory: Inode(rawValue: 1), startingAt: .start)
+        #expect(root.entries.filter { $0.name == "folder" }.count == 1)
+        try await engine.refreshDirectory(first.inode)
+        let file = try await engine.lookup(named: "notes", in: first.inode)
+        #expect(try await engine.read(file.inode, at: 0, length: 12) == Data("remote bytes".utf8))
+        await #expect(throws: EngineError.posix(EROFS)) {
+            _ = try await engine.create(named: "forbidden", kind: .file, in: first.inode)
+        }
+    }
+
+
+    @Test func directoryRefreshPagesAndPreservesPendingWrites() async throws {
+        let container = FileManager.default.temporaryDirectory.appending(path: "gcsf-pages-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: container) }
+        try DriveSettingsStore.save(DriveSettings(), container: container)
+        let backend = FakeDrive()
+        for index in 0..<103 {
+            _ = try await backend.createFile(metadata: DriveFileCreate(
+                name: "file-\(index)", mimeType: "application/octet-stream", parents: [DriveID(rawValue: "root")]
+            ))
+        }
+        let engine = try await LiveSession.make(session: "primary", container: container, tokens: SessionTokens(), backend: backend)
+        async let first: Void = engine.refreshDirectory(Inode(rawValue: 1))
+        async let second: Void = engine.refreshDirectory(Inode(rawValue: 1))
+        _ = try await (first, second)
+        let listing = try await engine.enumerate(directory: Inode(rawValue: 1), startingAt: .start)
+        #expect(listing.entries.filter { $0.name.hasPrefix("file-") }.count == 103)
+        let file = try await engine.create(named: "local", kind: .file, in: Inode(rawValue: 1))
+        #expect(try await engine.write(file.inode, bytes: Data("pending".utf8), at: 0) == 7)
+        try await engine.refreshDirectory(Inode(rawValue: 1))
+        #expect(try await engine.read(file.inode, at: 0, length: 7) == Data("pending".utf8))
+        let after = try await engine.enumerate(directory: Inode(rawValue: 1), startingAt: .start)
+        #expect(after.entries.filter { $0.name == "local" }.count == 1)
+    }
+
 }
 
 private struct SessionTokens: RefreshTokenStore {

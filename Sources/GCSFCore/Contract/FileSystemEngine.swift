@@ -81,6 +81,7 @@ public struct EngineEnumeration: Sendable, Equatable {
 }
 
 public protocol FileSystemEngine: Sendable {
+    func refreshDirectory(_ inode: Inode) async throws
     func lookup(named name: String, in parent: Inode) async throws -> EngineItem
     func attributes(_ inode: Inode) async throws -> EngineAttributes
     func xattr(named name: String, of inode: Inode) async throws -> Data

@@ -105,6 +105,10 @@ private actor SessionFront: FileSystemEngine {
         self.load = load
     }
 
+    func refreshDirectory(_ inode: Inode) async throws {
+        try await ready().refreshDirectory(inode)
+    }
+
     func lookup(named name: String, in parent: Inode) async throws -> EngineItem {
         try await ready().lookup(named: name, in: parent)
     }

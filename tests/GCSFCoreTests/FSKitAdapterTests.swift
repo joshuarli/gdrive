@@ -909,6 +909,10 @@ private final class ScriptedEngine: FileSystemEngine, @unchecked Sendable {
         continuation?.resume()
     }
 
+    func refreshDirectory(_ inode: Inode) async throws {
+        note("refreshDirectory")
+    }
+
     func lookup(named name: String, in parent: Inode) async throws -> EngineItem {
         note("lookup")
         if blockLookups {
