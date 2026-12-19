@@ -1,0 +1,24 @@
+[project]
+tools = []
+jobs = 1
+
+[profiles.dev]
+checks = ["format", "lint", "test"]
+
+[checks.format]
+command = ["make", "rust-fmt"]
+level = "local"
+timeout = 30
+hint = "Use the pinned Rust toolchain and rustfmt component."
+
+[checks.lint]
+command = ["make", "rust-lint"]
+level = "local"
+timeout = 240
+hint = "Use the pinned Rust toolchain and clippy component."
+
+[checks.test]
+command = ["make", "rust-test"]
+level = "local"
+timeout = 240
+hint = "Run make rust-test directly for compiler and test diagnostics."

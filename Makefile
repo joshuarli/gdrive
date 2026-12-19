@@ -1,7 +1,11 @@
 TMPDIR := /Users/josh/d/gcsf/.work/tmp
 INSTALL ?= /Users/josh/d/gcsf/.work/tmp/f1-install
 SIGN_IDENTITY ?= GCSF Local Signing
-export TMPDIR
+legacy_targets := all build release doctor test sign install test-mounted test-live clean
+$(legacy_targets): export TMPDIR := $(TMPDIR)
+
+.DEFAULT_GOAL := all
+include dev/Makefile.rust
 
 .PHONY: all build release doctor test sign install test-mounted test-live clean
 

@@ -1,0 +1,13 @@
+[source.crates-io]
+replace-with = "stuff"
+
+[source.stuff]
+registry = "sparse+https://crates.17166969.xyz/current/crates-io/"
+
+[target.x86_64-unknown-linux-musl]
+linker = "rust-lld"
+rustflags = ["-C", "link-self-contained=yes", "-C", "target-feature=+crt-static"]
+
+[target.aarch64-unknown-linux-musl]
+linker = "rust-lld"
+rustflags = ["-C", "link-self-contained=yes", "-C", "target-feature=+crt-static"]

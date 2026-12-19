@@ -1,0 +1,42 @@
+#![forbid(unsafe_code)]
+
+pub mod copy;
+pub mod uri;
+
+use std::path::PathBuf;
+use uri::DriveUri;
+
+/// A locally parsed operation, not a resolved or executable transfer plan.
+pub enum Command {
+    List(DriveUri),
+    Stat(DriveUri),
+    Upload(PathBuf, DriveUri),
+    Download(DriveUri, PathBuf),
+}
+
+impl Command {
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::List(_) => "ls",
+            Self::Stat(_) => "stat",
+            Self::Upload(..) | Self::Download(..) => "cp",
+        }
+    }
+
+    pub fn direction(&self) -> Option<&'static str> {
+        match self {
+            Self::Upload(..) => Some("upload"),
+            Self::Download(..) => Some("download"),
+            _ => None,
+        }
+    }
+
+    pub fn remote(&self) -> &DriveUri {
+        match self {
+            Self::List(remote)
+            | Self::Stat(remote)
+            | Self::Upload(_, remote)
+            | Self::Download(remote, _) => remote,
+        }
+    }
+}
