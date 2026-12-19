@@ -1,5 +1,7 @@
 # GCSF macFUSE campaign
 
+> Historical / superseded (owner decision 2026-12-19): filesystem mounting is a permanent product non-goal. See the [active S3-shaped Rust CLI roadmap](roadmap.md). Do not resume this campaign, develop a replacement mount, or treat the old review gate as a new product requirement. Retain this document as evidence and recovery guidance until legacy staged data is safely handled.
+
 ## Status
 
 - Goal: a macOS FUSE filesystem ready for owner review without a paid Apple team. Linux implementation and verification are deferred.
