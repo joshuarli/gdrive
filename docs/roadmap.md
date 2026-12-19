@@ -54,6 +54,16 @@ Agent contract:
 
 ## P0 — Adopt and establish ground truth
 
+### In progress: offline Rust groundwork
+
+The [CLI contract](cli-contract.md) and [restart/recovery notes](continue-rust-transfer.md)
+cover the implemented offline subset. Syntax/receipt tests run through the new
+binary; the Drive v3 list/stat/download adapter is independently fixture-tested.
+Live transport, login, atomic local publication and resumable upload are
+not yet implemented. Keep legacy state and defaults until migration and
+recovery gates pass. Do not restart an archive crawl on the preview.
+
+
 - [x] Register active tier 2/campaign-led in Stuff (catalog adoption committed 2026-12-19; validation pending).
 - [ ] Maintain accurate tags: initially tag tool/macos/swift, then add rust when substantial source exists and remove swift/macos only when the source/qualified target scope changes. Scope repomod lint, fix applicable policy, add make test/lint and pinned least-privilege CI. No blanket exemptions. Record native-host gates that cannot run. Use fleet XSH for new substantial automation and buildlib where it adds value; preserve a tiny required Make interface.
 - [ ] Inventory legacy mount callers solely to migrate or document retirement, auth/session formats, staged journal state, keychain item identifiers, signing requirements, command API, Swift DriveClient and fake Drive fixtures. Pin exact base SHA; capture baseline tests and receipts, dependencies, size and cold/warm build, existing behavior and known limits. Do not inspect or log secret values. Check open PRs/claims/holds before dispatch.

@@ -1,6 +1,6 @@
 # Offline Rust CLI groundwork
 
-The new Rust binary is named `gcsf`. It has no Drive client, network or
+The new Rust binary is named `gcsf`. It has no live Drive transport, network or
 credential access yet. It recognizes `cp`, `ls`, and `stat`, checks their operands,
 then returns a typed `backend_unavailable` error. It does not simulate a
 successful upload or a dry-run plan. Help and version return success.
@@ -42,3 +42,17 @@ verified digest values supplied by a future adapter; it computes no digest and
 makes no statement about remote writes, race protection or current Drive state.
 Offline tests exercise this decision directly, separately from the CLI's fail-
 closed path.
+
+
+## Read-only fake Drive qualification
+
+The library's injected transport exercises actual Drive v3 request paths and
+field/query parameters without opening a socket: scoped parent traversal and
+pagination, stable IDs after name lookup, and fixed-buffer binary media
+streaming into caller-owned staging. It checks exact size and an established
+SHA-256 implementation against provider metadata. Reject missing SHA-256,
+unexpected identities, unapproved parents, duplicate names on resolution,
+non-binary objects, malformed pagination, and corrupt or partial media.
+A caller must discard staging on error and publish only on success; there is
+no disk publisher, real network client, OAuth, upload or complete roundtrip
+qualification yet. The CLI still refuses every operation that needs a backend.

@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 pub mod copy;
+pub mod drive;
 pub mod uri;
 
 use std::path::PathBuf;

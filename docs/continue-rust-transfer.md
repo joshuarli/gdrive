@@ -6,7 +6,7 @@ none run the legacy Swift code.
 
 ## Old macFUSE recovery boundary
 
-Known-good source reference before the Rust split:
+Exact legacy source reference before the Rust split:
 `fa32524b1cdbea846b67322f5d8adc592aa7d6e6`. Recover the source via a detached
 checkout of that exact commit; do not substitute a newer branch. The cloud
 lane did not access local mounts, Keychain, staged state, tokens or journals.
@@ -16,18 +16,32 @@ binary and state intact; defer source removal and any destructive local action
 until the owner verifies all required legacy recovery is done or a usable
 recovery artifact exists. See [legacy runtime contract](runtime-contract.md).
 
+The source-defined state inventory is the app group
+`~/Library/Group Containers/group.com.joshuarli.gcsf`: preserve `config.json`,
+`index.sqlite`, `writeback-journal.sqlite` and its SQLite sidecars, plus the
+`staged/` tree. `cache/` and `control.sock` are not acknowledgments of upload.
+The Keychain service is `com.joshuarli.gcsf.user`, indexed by session name. Do
+not read or copy token values into a handoff. Preserve state while determining
+whether staged, journaled, conflicted or failed writes need recovery; a local
+journal entry is not remote confirmation. The production workflow no longer
+needs the mount; the legacy binary does need its macOS/macFUSE and signing
+environment if it is the only surviving recovery reader.
+
 ## Next offline mile
 
-1. Reuse the HTTP/resume cases and expected Drive status semantics in the
-   legacy Swift `DriveClientTests`/fake before adding new cases. Add a real
-   injected Drive transport with fake-only tests, not a second public backend.
-   Exercise list pagination, duplicate names, and wrong-root/unsupported
-   objects before using a result to start transfer.
-2. Route the same single-file planner through fake Drive with preserved
-   copies on failed verification, uncertain create retries that reconcile by
-   ID, and bounded resume/fresh-download cleanup. Exercise CLI receipt output
-   against fake responses before plumbing authentication. Keep dry run
-   non-mutating; never accept "backend unavailable" as a successful plan.
+1. Wire the tested read adapter to a single bounded HTTP transport after
+   choosing the fleet TLS posture. It already specifies exact Drive v3 GETs
+   and offline fixtures verify complete pagination, scope, duplicates, stat
+   and staged download bytes. It is not connected to the CLI's live commands.
+   Support SHA-256 from Drive metadata, and determine the compatibility path
+   if a real binary archive only reports MD5; never skip or verify on size alone.
+2. Add secure local disk staging/publication and the fake resumable upload
+   arm, issuing a Drive ID before create and reconciling the same ID on
+   ambiguous acknowledgments. Preserve destination and old data on failed
+   verification. Exercise unexpected server offset, expired session, provider
+   errors, ENOSPC, local source mutation, restart and exact CLI receipts before
+   wiring actual Google consent. Reuse relevant `DriveClientTests` cases;
+   delete no legacy recovery code in this step.
 3. Verify the native Linux x86-64/aarch64 static musl and macOS arm64 build
    gates, including no Swift, FUSE or local credential dependencies in the
    new binary. Run the owner-operated credentials/consent and disposable

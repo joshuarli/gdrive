@@ -41,7 +41,8 @@ jobs:
               MUSL_BUILD_MODE=test make rust-lint rust-test CARGO=musl-cargo RUST_TARGET="$MUSL_TARGET"
               MUSL_BUILD_MODE=release-static make rust-build CARGO=musl-cargo RUST_TARGET="$MUSL_TARGET"
               binary="$CARGO_TARGET_DIR/$MUSL_TARGET/release/gcsf"
-              verify-static-elf --machine "$(uname -m)" "$binary"
+              digest="$(sha256sum "$binary")"
+              verify-static-elf --machine "$(uname -m)" --sha256 "${digest%% *}" "$binary"
               "$binary" --version
             '
 

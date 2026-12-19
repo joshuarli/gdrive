@@ -1,5 +1,5 @@
 CARGO ?= cargo
-RUST_TARGET ?=
+RUST_TARGET ?= $(if $(filter Linux,$(shell uname -s)),$(shell uname -m)-unknown-linux-musl)
 rust_target = $(if $(RUST_TARGET),--target $(RUST_TARGET))
 CARGO_ARGS = --locked $(rust_target)
 
