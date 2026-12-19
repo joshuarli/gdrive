@@ -2,6 +2,7 @@
 
 pub mod copy;
 pub mod drive;
+pub mod upload;
 pub mod uri;
 
 use std::path::PathBuf;

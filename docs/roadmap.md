@@ -58,9 +58,10 @@ Agent contract:
 
 The [CLI contract](cli-contract.md) and [restart/recovery notes](continue-rust-transfer.md)
 cover the implemented offline subset. Syntax/receipt tests run through the new
-binary; the Drive v3 list/stat/download adapter is independently fixture-tested.
-Live transport, login, atomic local publication and resumable upload are
-not yet implemented. Keep legacy state and defaults until migration and
+binary. A nonempty resumable write/read roundtrip, complete paginated listing,
+and verification failure cases pass against an injected provider and in-memory
+receipt store. Live transport/login, disk receipts and atomic local publication
+are not yet implemented. Keep legacy state and defaults until migration and
 recovery gates pass. Do not restart an archive crawl on the preview.
 
 

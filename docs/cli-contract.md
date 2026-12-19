@@ -44,7 +44,7 @@ Offline tests exercise this decision directly, separately from the CLI's fail-
 closed path.
 
 
-## Read-only fake Drive qualification
+## Fake Drive qualification
 
 The library's injected transport exercises actual Drive v3 request paths and
 field/query parameters without opening a socket: scoped parent traversal and
@@ -54,5 +54,19 @@ SHA-256 implementation against provider metadata. Reject missing SHA-256,
 unexpected identities, unapproved parents, duplicate names on resolution,
 non-binary objects, malformed pagination, and corrupt or partial media.
 A caller must discard staging on error and publish only on success; there is
-no disk publisher, real network client, OAuth, upload or complete roundtrip
-qualification yet. The CLI still refuses every operation that needs a backend.
+no disk publisher or live transport.
+
+The provider-injected write core reserves an ID before opening a session, saves
+the session before sending media, and uses 256 KiB chunks. On retry it matches
+the original intent and source digest, asks the provider for the actual offset,
+and verifies the exact ID, size and SHA-256 separately before reporting success.
+The offline suite loses the first or final acknowledgment, reloads a saved
+receipt, resumes once with the same ID, and independently restores the original
+bytes through the read adapter. It also tests expired sessions, bad offsets,
+changed scope or source, failed receipt saves, and a mismatched provider digest.
+
+This is a fixture roundtrip for a nonempty immutable archive, not a live or
+disk-durable result. Empty uploads fail explicitly, upload acknowledgments are
+typed by the injected provider, and the receipt store in tests is in memory.
+No OAuth, production HTTP transport, filesystem publication, overwrite or
+batch sync is implemented. CLI operations that need a backend still fail closed.

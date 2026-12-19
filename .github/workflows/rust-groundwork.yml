@@ -63,3 +63,9 @@ jobs:
           export CARGO_NET_OFFLINE=true
           make rust-fmt rust-test rust-lint rust-build
           target/release/gcsf --version
+          linked="$(otool -L target/release/gcsf)"
+          printf '%s\n' "$linked"
+          if printf '%s\n' "$linked" | grep -Eiq 'libswift|fuse'; then
+            echo "Rust preview unexpectedly links Swift or a filesystem adapter" >&2
+            exit 1
+          fi

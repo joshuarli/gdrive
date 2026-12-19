@@ -35,13 +35,16 @@ environment if it is the only surviving recovery reader.
    and staged download bytes. It is not connected to the CLI's live commands.
    Support SHA-256 from Drive metadata, and determine the compatibility path
    if a real binary archive only reports MD5; never skip or verify on size alone.
-2. Add secure local disk staging/publication and the fake resumable upload
-   arm, issuing a Drive ID before create and reconciling the same ID on
-   ambiguous acknowledgments. Preserve destination and old data on failed
-   verification. Exercise unexpected server offset, expired session, provider
-   errors, ENOSPC, local source mutation, restart and exact CLI receipts before
-   wiring actual Google consent. Reuse relevant `DriveClientTests` cases;
-   delete no legacy recovery code in this step.
+2. Connect the fixture-tested nonempty resumable write core to the real Drive
+   request/response codec and a restrictive, atomic local receipt store.
+   The tested in-memory provider reserves one ID before bytes, then handles
+   lost chunk/final acknowledgment, expired session, wrong source/scope and
+   independently verified restore. It is not yet disk-crash safe; preserve
+   old destinations, add atomic local publication and receipt serialization,
+   and cover actual ENOSPC/process restarts. On the production provider, map
+   Drive 308/status ranges explicitly, bind a session to the verified account
+   and origin, and never log locators. Test the real adapter against a loopback
+   fake before enabling Google OAuth; do not start by testing live accounts.
 3. Verify the native Linux x86-64/aarch64 static musl and macOS arm64 build
    gates, including no Swift, FUSE or local credential dependencies in the
    new binary. Run the owner-operated credentials/consent and disposable
