@@ -184,8 +184,11 @@ fn parse(
             dry_run: *dry_run,
         });
     }
-    if name != "cp" && name != "sync" && (*dry_run || *overwrite || *recursive) {
-        return Err("--dryrun, --overwrite and --recursive are accepted only for cp and sync");
+    if name != "cp" && name != "sync" && name != "ls" && (*dry_run || *overwrite || *recursive) {
+        return Err("--dryrun, --overwrite and --recursive are accepted only for cp, sync and ls");
+    }
+    if name == "ls" && (*dry_run || *overwrite) {
+        return Err("--dryrun and --overwrite are not accepted for ls");
     }
     if name == "sync" && (*overwrite || *recursive) {
         return Err("--overwrite and --recursive are not accepted for sync");
@@ -261,9 +264,24 @@ impl Request {
     }
 }
 
+/// One entry in a recursive batch. `outcome` distinguishes a
+/// verified transfer from a no-op (identical content already
+/// present) and a dry-run plan.
+#[derive(Debug, Clone)]
+pub struct BatchEntry {
+    pub file: File,
+    pub outcome: &'static str,
+}
+
 #[derive(Debug)]
 pub enum Success {
     List(Vec<File>),
+    /// Identical content already present: no media was written.
+    Skipped(File),
+    /// A batch of files produced by a recursive walk. Each entry
+    /// carries its own outcome so agents can tell what was
+    /// uploaded, skipped, planned, or left incomplete.
+    Batch(Vec<BatchEntry>),
     Stat(File),
     Copy(File),
     Planned {
@@ -467,7 +485,20 @@ pub fn run(
                             "verified",
                             serde_json::Value::Array(files.into_iter().map(file_receipt).collect()),
                         ),
-                        Success::Stat(file) | Success::Copy(file) => {
+                        Success::Batch(entries) => (
+                            "verified",
+                            serde_json::Value::Array(
+                                entries
+                                    .into_iter()
+                                    .map(|entry| {
+                                        let mut receipt = file_receipt(entry.file);
+                                        receipt["outcome"] = json!(entry.outcome);
+                                        receipt
+                                    })
+                                    .collect(),
+                            ),
+                        ),
+                        Success::Stat(file) | Success::Copy(file) | Success::Skipped(file) => {
                             ("verified", file_receipt(file))
                         }
                         Success::Planned {
@@ -506,9 +537,11 @@ pub fn run(
                 Output::Text => {
                     let files = match success {
                         Success::List(files) => files,
-                        Success::Stat(file) | Success::Copy(file) | Success::MakeBucket(file) => {
-                            vec![file]
-                        }
+                        Success::Batch(entries) => entries.into_iter().map(|e| e.file).collect(),
+                        Success::Stat(file)
+                        | Success::Copy(file)
+                        | Success::Skipped(file)
+                        | Success::MakeBucket(file) => vec![file],
                         Success::Planned { file, .. } => vec![file],
                         Success::Authenticated { .. } | Success::Status { .. } => Vec::new(),
                     };

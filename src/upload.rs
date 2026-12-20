@@ -8,7 +8,10 @@ use std::io::{self, Read, Seek, SeekFrom};
 pub mod disk;
 pub mod google;
 
-pub const CHUNK: usize = 256 * 1024;
+/// Resumable chunk size. Must stay a multiple of Google's 256 KiB
+/// alignment requirement; 8 MiB keeps a 4 GiB upload at 512
+/// requests and one checkpoint fsync per chunk instead of 16,384.
+pub const CHUNK: usize = 8 * 1024 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Intent {

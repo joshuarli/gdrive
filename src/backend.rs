@@ -188,7 +188,7 @@ impl Backend for Live {
 
     fn execute(&mut self, request: Request) -> Result<Success, Failure> {
         match request.command {
-            crate::Command::List(uri) => self.list(&uri),
+            crate::Command::List(ref uri) => self.list(&request, uri),
             crate::Command::Stat(uri) => self.stat(&uri),
             crate::Command::Download(ref uri, ref dest) => {
                 if request.recursive {
@@ -376,7 +376,12 @@ impl Live {
     /// admission and changed files replace in place. Remote-only
     /// entries are never touched or deleted.
     fn sync(&self, request: &Request, local: &Path, uri: &DriveUri) -> Result<Success, Failure> {
-        let meta = std::fs::metadata(local).map_err(|_| Failure::Drive(DriveError::Io))?;
+        // Lstat the root itself too: a symlinked source root must
+        // never be followed into an unintended tree.
+        let meta = std::fs::symlink_metadata(local).map_err(|_| Failure::Drive(DriveError::Io))?;
+        if meta.file_type().is_symlink() {
+            return Err(Failure::Drive(DriveError::Unsupported));
+        }
         if !meta.is_dir() || !uri.is_directory() {
             return Err(Failure::Drive(DriveError::Scope));
         }
@@ -388,13 +393,38 @@ impl Live {
         self.upload_recursive(&sync_request, local, uri)
     }
 
-    fn list(&self, uri: &DriveUri) -> Result<Success, Failure> {
+    fn list(&self, request: &Request, uri: &DriveUri) -> Result<Success, Failure> {
         let root = self.root(uri)?;
-        self.drive()
-            .map_err(|_| Failure::Drive(DriveError::Io))?
-            .list(&root, uri)
-            .map(Success::List)
-            .map_err(map_drive)
+        let mut drive = self.drive().map_err(|_| Failure::Drive(DriveError::Io))?;
+        let folder = drive.stat(&root, uri).map_err(map_drive)?;
+        if folder.kind != Kind::Folder {
+            return Err(Failure::Drive(DriveError::Unsupported));
+        }
+        if !request.recursive {
+            return drive
+                .children_of(&folder.id)
+                .map(Success::List)
+                .map_err(map_drive);
+        }
+        let mut entries = Vec::new();
+        self.collect_tree(&mut drive, &folder.id, &mut entries)?;
+        Ok(Success::List(entries))
+    }
+
+    fn collect_tree(
+        &self,
+        drive: &mut Drive<Http>,
+        folder_id: &str,
+        out: &mut Vec<File>,
+    ) -> Result<(), Failure> {
+        for child in drive.children_of(folder_id).map_err(map_drive)? {
+            match child.kind {
+                Kind::Folder => self.collect_tree(drive, &child.id, out)?,
+                Kind::Binary => out.push(child),
+                Kind::Unsupported => return Err(Failure::Drive(DriveError::Unsupported)),
+            }
+        }
+        Ok(())
     }
 
     fn stat(&self, uri: &DriveUri) -> Result<Success, Failure> {
@@ -426,13 +456,25 @@ impl Live {
         }
         let root = self.root(uri)?;
         let mut drive = self.drive().map_err(|_| Failure::Drive(DriveError::Io))?;
-        publish::publish(dest, |stage| {
-            drive
-                .download(&root, uri, stage)
-                .map(|_| ())
-                .map_err(|_| io::Error::other("download failed"))
-        })
-        .map_err(|e| {
+        // Overwrite replaces atomically; without it, an existing
+        // destination is never clobbered. Same rule as recursive
+        // downloads.
+        let result = if request.overwrite {
+            publish::publish_overwrite(dest, |stage| {
+                drive
+                    .download(&root, uri, stage)
+                    .map(|_| ())
+                    .map_err(|_| io::Error::other("download failed"))
+            })
+        } else {
+            publish::publish(dest, |stage| {
+                drive
+                    .download(&root, uri, stage)
+                    .map(|_| ())
+                    .map_err(|_| io::Error::other("download failed"))
+            })
+        };
+        result.map_err(|e| {
             if e.kind() == io::ErrorKind::AlreadyExists {
                 Failure::Drive(DriveError::Scope)
             } else {
@@ -453,7 +495,12 @@ impl Live {
         local: &Path,
         uri: &DriveUri,
     ) -> Result<Success, Failure> {
-        let meta = std::fs::metadata(local).map_err(|_| Failure::Drive(DriveError::Io))?;
+        // Lstat the root itself too: a symlinked source root must
+        // never be followed into an unintended tree.
+        let meta = std::fs::symlink_metadata(local).map_err(|_| Failure::Drive(DriveError::Io))?;
+        if meta.file_type().is_symlink() {
+            return Err(Failure::Drive(DriveError::Unsupported));
+        }
         if !meta.is_dir() {
             return Err(Failure::Drive(DriveError::Unsupported));
         }
@@ -481,23 +528,35 @@ impl Live {
                 create_folders: planned.create_folders,
             });
         }
-        let mut last: Option<File> = None;
+        let mut batch: Vec<crate::cli::BatchEntry> = Vec::new();
         let mut stack: Vec<(PathBuf, DriveUri)> = vec![(local.to_path_buf(), uri.clone())];
         while let Some((dir, remote)) = stack.pop() {
-            let mut entries: Vec<PathBuf> = std::fs::read_dir(&dir)
-                .map_err(|_| Failure::Drive(DriveError::Io))?
-                .filter_map(Result::ok)
-                .map(|e| e.path())
-                .collect();
+            let mut entries: Vec<PathBuf> = Vec::new();
+            for entry in std::fs::read_dir(&dir).map_err(|_| Failure::Drive(DriveError::Io))? {
+                entries.push(entry.map_err(|_| Failure::Drive(DriveError::Io))?.path());
+            }
             entries.sort();
+            let mut seen: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
             for entry in entries {
                 let name = entry
                     .file_name()
                     .and_then(|n| n.to_str())
                     .ok_or(Failure::Drive(DriveError::Scope))?;
+                // Duplicate remote names in one directory would make
+                // admission and checkpointing ambiguous; reject them.
+                if !seen.insert(name.to_owned()) {
+                    return Err(Failure::Drive(DriveError::Ambiguous(vec![name.to_owned()])));
+                }
+                // Lstat, never follow: a symlink (file, directory, or
+                // dangling) is rejected outright, so a walk can never
+                // escape the source tree into unintended files.
+                let meta = std::fs::symlink_metadata(&entry)
+                    .map_err(|_| Failure::Drive(DriveError::Io))?;
+                if meta.file_type().is_symlink() {
+                    return Err(Failure::Drive(DriveError::Unsupported));
+                }
                 let mut child_remote = remote.clone();
                 child_remote.push(name.to_owned());
-                let meta = std::fs::metadata(&entry).map_err(|_| Failure::Drive(DriveError::Io))?;
                 if meta.is_dir() {
                     child_remote.mark_directory();
                     stack.push((entry, child_remote));
@@ -510,26 +569,34 @@ impl Live {
                         exact
                     };
                     let leaf = self.upload(&request.leaf(), &entry, &child_remote)?;
-                    last = match leaf {
-                        Success::Copy(file) | Success::Planned { file, .. } => Some(file),
-                        _ => None,
-                    };
+                    match leaf {
+                        Success::Copy(file) => {
+                            batch.push(crate::cli::BatchEntry {
+                                file,
+                                outcome: "uploaded",
+                            });
+                        }
+                        Success::Skipped(file) => {
+                            batch.push(crate::cli::BatchEntry {
+                                file,
+                                outcome: "skipped",
+                            });
+                        }
+                        Success::Planned { file, .. } => {
+                            batch.push(crate::cli::BatchEntry {
+                                file,
+                                outcome: "planned",
+                            });
+                        }
+                        _ => {}
+                    }
                 } else {
                     return Err(Failure::Drive(DriveError::Unsupported));
                 }
             }
         }
         let _ = root;
-        Ok(Success::Copy(last.unwrap_or(File {
-            id: String::new(),
-            name: uri.file_name().unwrap_or("").to_owned(),
-            kind: Kind::Folder,
-            bytes: None,
-            sha256: None,
-            md5: None,
-            parents: Vec::new(),
-            trashed: false,
-        })))
+        Ok(Success::Batch(batch))
     }
 
     /// Recursive download: a Drive folder's tree into a local directory.
@@ -548,32 +615,41 @@ impl Live {
         if folder.kind != Kind::Folder {
             return Err(Failure::Drive(DriveError::Unsupported));
         }
+        // A local destination that already exists as a file must
+        // never be treated as a directory.
+        match std::fs::symlink_metadata(dest) {
+            Ok(meta) if meta.is_dir() => {}
+            Ok(_) => return Err(Failure::Drive(DriveError::Unsupported)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(_) => return Err(Failure::Drive(DriveError::Io)),
+        }
         if request.dry_run {
-            let mut plan = Vec::new();
-            self.plan_tree(&mut drive, &folder.id, &mut plan)?;
-            return Ok(Success::Planned {
-                file: folder,
-                create_folders: plan,
-            });
+            let mut batch = Vec::new();
+            self.plan_download_tree(&mut drive, &folder.id, &mut batch)?;
+            return Ok(Success::Batch(batch));
         }
         std::fs::create_dir_all(dest).map_err(|_| Failure::Drive(DriveError::Io))?;
-        self.download_tree(&mut drive, &folder.id, dest, request.overwrite)?;
-        Ok(Success::Copy(folder))
+        let mut batch = Vec::new();
+        self.download_tree(&mut drive, &folder.id, dest, request.overwrite, &mut batch)?;
+        Ok(Success::Batch(batch))
     }
 
-    fn plan_tree(
+    /// Read-only twin of `download_tree`: same walk, no writes.
+    fn plan_download_tree(
         &self,
         drive: &mut Drive<Http>,
         folder_id: &str,
-        plan: &mut Vec<String>,
+        batch: &mut Vec<crate::cli::BatchEntry>,
     ) -> Result<(), Failure> {
         for child in drive.children_of(folder_id).map_err(map_drive)? {
             match child.kind {
-                Kind::Folder => {
-                    plan.push(child.name);
-                    self.plan_tree(drive, &child.id, plan)?;
+                Kind::Folder => self.plan_download_tree(drive, &child.id, batch)?,
+                Kind::Binary => {
+                    batch.push(crate::cli::BatchEntry {
+                        file: child,
+                        outcome: "planned",
+                    });
                 }
-                Kind::Binary => {}
                 Kind::Unsupported => return Err(Failure::Drive(DriveError::Unsupported)),
             }
         }
@@ -586,13 +662,14 @@ impl Live {
         folder_id: &str,
         dir: &Path,
         overwrite: bool,
+        batch: &mut Vec<crate::cli::BatchEntry>,
     ) -> Result<(), Failure> {
         for child in drive.children_of(folder_id).map_err(map_drive)? {
             match child.kind {
                 Kind::Folder => {
                     let sub = dir.join(&child.name);
                     std::fs::create_dir_all(&sub).map_err(|_| Failure::Drive(DriveError::Io))?;
-                    self.download_tree(drive, &child.id, &sub, overwrite)?;
+                    self.download_tree(drive, &child.id, &sub, overwrite, batch)?;
                 }
                 Kind::Binary => {
                     let target = dir.join(&child.name);
@@ -618,6 +695,10 @@ impl Live {
                             Failure::Drive(DriveError::Io)
                         }
                     })?;
+                    batch.push(crate::cli::BatchEntry {
+                        file: child,
+                        outcome: "downloaded",
+                    });
                 }
                 Kind::Unsupported => return Err(Failure::Drive(DriveError::Unsupported)),
             }
@@ -726,7 +807,7 @@ impl Live {
                 let Some(existing) = existing else {
                     return Err(Failure::Drive(DriveError::Rejected));
                 };
-                return Ok(Success::Copy(existing));
+                return Ok(Success::Skipped(existing));
             }
             crate::copy::Admission::Create => {
                 // A stored checkpoint for this destination resumes
@@ -985,7 +1066,9 @@ fn run_flow(
 
 /// Interactive login: import the client document, run the flow, and
 /// persist the client so later refreshes need no `--client-json`.
-/// The previous token is only replaced after a successful exchange.
+/// The client is persisted only AFTER a successful token save, so an
+/// interrupted or different-account flow never leaves a client/token
+/// mismatch on disk. A previous token survives a failed flow.
 pub fn login(
     home: &Path,
     profile: &str,
@@ -995,18 +1078,15 @@ pub fn login(
 ) -> Result<Token, AuthError> {
     let text = std::fs::read_to_string(client_json).map_err(|_| AuthError::Usage)?;
     let creds = crate::auth::ClientCreds::from_client_json(&text)?;
-    // Persist the client BEFORE the interactive flow, so a crash
-    // between consent and token save never leaves a token without a
-    // saved client (or vice versa). The token is replaced only after
-    // a successful exchange.
+    let token = run_flow(home, profile, &creds, opener, base_override)?;
     let mut config = crate::config::load_config(home, profile)
         .map_err(|_| AuthError::Io(io::ErrorKind::Other))?;
     if config.client.as_ref() != Some(&creds) {
-        config.client = Some(creds.clone());
+        config.client = Some(creds);
         crate::config::save_config(home, profile, &config)
             .map_err(|_| AuthError::Io(io::ErrorKind::Other))?;
     }
-    run_flow(home, profile, &creds, opener, base_override)
+    Ok(token)
 }
 
 /// Re-consent with a previously persisted client (bare `gcsf login`).

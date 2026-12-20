@@ -1,46 +1,55 @@
-legacy_tmpdir = $(if $(filter command line,$(origin TMPDIR)),$(TMPDIR),/Users/josh/d/gcsf/.work/tmp)
-legacy_env = env TMPDIR="$(legacy_tmpdir)"
-INSTALL ?= /Users/josh/d/gcsf/.work/tmp/f1-install
-SIGN_IDENTITY ?= GCSF Local Signing
-
-.DEFAULT_GOAL := all
+# GCSF: the primary product is the Rust direct-transfer CLI.
+# Swift/C/macFUSE sources remain only as a historical recovery oracle;
+# their targets are explicitly legacy-* and are not the default.
 include dev/Makefile.rust
 
-.PHONY: all build release doctor test sign install test-mounted test-live clean
+INSTALL ?= /Users/josh/d/gcsf/.work/tmp/f1-install
+
+.DEFAULT_GOAL := all
+
+.PHONY: all build release test lint fmt install clean legacy-build legacy-test legacy-release legacy-install
 
 all: build
 
-build:
+build: rust-build
+
+release: rust-build
+
+test: rust-test
+
+lint: rust-lint
+
+fmt: rust-fmt
+
+# Install the Rust binary. No signing, no Swift, no macFUSE.
+install:
+	mkdir -p "$(INSTALL)"
+	@if [ -n "$(RUST_TARGET)" ] && [ -f "$(CURDIR)/target/$(RUST_TARGET)/release/gcsf" ]; then \
+		cp "$(CURDIR)/target/$(RUST_TARGET)/release/gcsf" "$(INSTALL)/gcsf"; \
+	else \
+		cp "$(CURDIR)/target/release/gcsf" "$(INSTALL)/gcsf"; \
+	fi
+	@printf 'installed %s\n' "$(INSTALL)/gcsf"
+
+clean:
+	rm -f "$(INSTALL)/gcsf"
+	rm -rf "$(CURDIR)/target"
+
+# ---- Legacy Swift/C/macFUSE oracle (historical only) ----
+legacy_tmpdir = $(if $(filter command line,$(origin TMPDIR)),$(TMPDIR),/Users/josh/d/gcsf/.work/tmp)
+legacy_env = env TMPDIR="$(legacy_tmpdir)"
+
+legacy-build:
 	mkdir -p "$(legacy_tmpdir)"
 	$(legacy_env) swift build
 
-release:
+legacy-release:
 	mkdir -p "$(legacy_tmpdir)"
 	$(legacy_env) swift build -c release
 
-doctor:
-	mkdir -p "$(legacy_tmpdir)"
-	$(legacy_env) bash doctor/doctor.sh
-
-test:
+legacy-test:
 	$(legacy_env) swift test
 
-sign: build
-	$(legacy_env) codesign --force --sign "$(SIGN_IDENTITY)" --identifier com.joshuarli.gcsf.cli .build/debug/gcsf
-
-install: release
+legacy-install: legacy-release
 	mkdir -p "$(INSTALL)"
 	cp "$(CURDIR)/.build/release/gcsf" "$(INSTALL)/gcsf"
-	$(legacy_env) codesign --force --sign "$(SIGN_IDENTITY)" --identifier com.joshuarli.gcsf.cli "$(INSTALL)/gcsf"
-	@printf 'installed %s\n' "$(INSTALL)/gcsf"
-
-test-mounted:
-	$(legacy_env) tests/fuse/test_mounted.sh all
-
-test-live: sign
-	@test -n "$(SESSION)" -a -n "$(MOUNTPOINT)" || { echo "usage: make test-live SESSION=default MOUNTPOINT=\$$HOME/Volumes/gcsf-default" >&2; exit 2; }
-	$(legacy_env) tests/fuse/test_live.sh "$(SESSION)" "$(MOUNTPOINT)"
-
-clean:
-	rm -rf "$(CURDIR)/.build"
-	rm -f "$(INSTALL)/gcsf"

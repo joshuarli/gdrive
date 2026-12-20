@@ -5,18 +5,32 @@ S3-style commands. Filesystem mounts are not part of the product.
 See the [roadmap](docs/roadmap.md), [CLI contract](docs/cli-contract.md)
 and [resumption notes](docs/continue-rust-transfer.md).
 
-The Rust binary (`gcsf`) implements `login`, `auth status`, `mb`, `ls`,
-`stat`, and single-file `cp` in both directions against real Drive v3.
-`make rust-test` runs the offline + loopback test suite; `make rust-build`
-builds the binary. Login uses OAuth with PKCE over a loopback callback;
-tokens and client config live privately under `~/.gcsf/profiles/<name>/`.
+## Rust product (primary)
+
+The Rust binary (`gcsf`) implements `login`, `auth status`, `mb`,
+`ls`, `stat`, `cp` (single-file and `--recursive`, both directions)
+and nondeleting `sync` against real Drive v3.
+
+```sh
+make build          # cargo build --release (native or musl on Linux)
+make test           # cargo test --all-targets
+make lint           # clippy -D warnings
+make install INSTALL="$HOME/.local/bin"
+```
+
+Login uses OAuth with PKCE over a loopback callback; tokens and
+client config live privately under `~/.gcsf/profiles/<name>/`.
+No Swift, Xcode, macFUSE, or filesystem adapter is involved.
+
+Live qualification evidence lives in
+[`docs/live-receipts/`](docs/live-receipts/).
 
 ## Historical macFUSE recovery reference
 
-The steps below describe the previous implementation. They are retained for
-legacy recovery only; new callers should not install or depend on the mount.
-
-GCSF is a macOS FUSE filesystem for a Google Drive account. It mounts through macFUSE's FSKit backend, runs as your user in the foreground, and needs no paid Apple developer team, kernel extension, or security downgrade.
+The Swift/C implementation below is retained only as a recovery
+oracle for any pending staged writes. It is not the product; use
+the `legacy-*` Make targets (`legacy-build`, `legacy-test`,
+`legacy-install`) if you ever need it. Do not depend on the mount.
 
 ## Requirements
 

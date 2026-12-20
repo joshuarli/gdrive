@@ -62,7 +62,8 @@ A caller must discard staging on error and publish only on success; there is
 no disk publisher or live transport.
 
 The provider-injected write core reserves an ID before opening a session, saves
-the session before sending media, and uses 256 KiB chunks. On retry it matches
+the session before sending media, and uses 8 MiB chunks (a multiple of
+Google's 256 KiB alignment requirement). On retry it matches
 the original intent and source digest, asks the provider for the actual offset,
 and verifies the exact ID, size and SHA-256 separately before reporting success.
 The offline suite loses the first or final acknowledgment, reloads a saved

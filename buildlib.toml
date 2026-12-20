@@ -1,5 +1,5 @@
 [project]
-tools = []
+tools = ["rust"]
 jobs = 1
 
 [profiles.dev]

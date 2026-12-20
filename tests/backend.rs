@@ -651,7 +651,7 @@ fn identical_is_noop_overwrite_keeps_stable_id_and_zero_byte_uploads() {
     let first_id = first_file.id.clone();
     // Identical re-upload: no-op, same ID, no extra object.
     let second = upload(&mut backend, false).unwrap();
-    let Success::Copy(second_file) = second else {
+    let (Success::Copy(second_file) | Success::Skipped(second_file)) = second else {
         panic!("expected copy")
     };
     assert_eq!(second_file.id, first_id);
@@ -685,6 +685,54 @@ fn identical_is_noop_overwrite_keeps_stable_id_and_zero_byte_uploads() {
         panic!("expected copy")
     };
     assert_eq!(zero_file.bytes, Some(0));
+    server.stop();
+}
+
+/// A file larger than one chunk uploads in multiple chunks and
+/// restores byte-for-byte (performance qualification at archive
+/// scale, against the loopback fake).
+#[test]
+fn large_file_uploads_in_multiple_chunks_and_restores() {
+    let server = server();
+    let home = tempfile::tempdir().unwrap();
+    seed_root(&server, "root-id");
+    bind_root(home.path(), "root-id");
+    seed_token(home.path());
+    let mut backend = Live::with_base(
+        "personal".into(),
+        home.path().to_path_buf(),
+        server.base.clone(),
+    );
+    let local = home.path().join("large.bin");
+    let data: Vec<u8> = (0..(2 * CHUNK + 1234)).map(|n| (n % 251) as u8).collect();
+    std::fs::write(&local, &data).unwrap();
+    let up = backend.execute(Request {
+        command: gcsf::Command::Upload(
+            local,
+            gcsf::uri::DriveUri::parse("drive://archives/large.bin").unwrap(),
+        ),
+        profile: Some("personal".into()),
+        dry_run: false,
+        overwrite: false,
+        recursive: false,
+    });
+    let Success::Copy(file) = up.unwrap() else {
+        panic!("expected copy")
+    };
+    assert_eq!(file.bytes, Some((2 * CHUNK + 1234) as u64));
+    let restored = home.path().join("large-restored.bin");
+    let down = backend.execute(Request {
+        command: gcsf::Command::Download(
+            gcsf::uri::DriveUri::parse("drive://archives/large.bin").unwrap(),
+            restored.clone(),
+        ),
+        profile: Some("personal".into()),
+        dry_run: false,
+        overwrite: false,
+        recursive: false,
+    });
+    assert!(down.is_ok(), "{down:?}");
+    assert_eq!(std::fs::read(&restored).unwrap(), data);
     server.stop();
 }
 
@@ -821,6 +869,86 @@ fn dry_run_upload_makes_no_mutation() {
             .unwrap()
             .iter()
             .any(|(m, _)| m == "POST")
+    );
+    server.stop();
+}
+
+#[test]
+fn recursive_upload_rejects_symlink_entries() {
+    let server = server();
+    let home = tempfile::tempdir().unwrap();
+    seed_root(&server, "root-id");
+    bind_root(home.path(), "root-id");
+    seed_token(home.path());
+    let mut backend = Live::with_base(
+        "personal".into(),
+        home.path().to_path_buf(),
+        server.base.clone(),
+    );
+    let src = home.path().join("src");
+    std::fs::create_dir_all(&src).unwrap();
+    std::fs::write(src.join("real.txt"), b"real").unwrap();
+    std::os::unix::fs::symlink(src.join("real.txt"), src.join("link.txt")).unwrap();
+    let result = backend.execute(Request {
+        command: gcsf::Command::Upload(
+            src,
+            gcsf::uri::DriveUri::parse("drive://archives/tree/").unwrap(),
+        ),
+        profile: Some("personal".into()),
+        dry_run: false,
+        overwrite: false,
+        recursive: true,
+    });
+    assert!(result.is_err(), "symlink must be rejected: {result:?}");
+    server.stop();
+}
+
+#[test]
+fn recursive_ls_lists_nested_files() {
+    let server = server();
+    let home = tempfile::tempdir().unwrap();
+    seed_root(&server, "root-id");
+    bind_root(home.path(), "root-id");
+    seed_token(home.path());
+    let mut backend = Live::with_base(
+        "personal".into(),
+        home.path().to_path_buf(),
+        server.base.clone(),
+    );
+    // Upload a tree, then list recursively: both files appear.
+    let src = home.path().join("src");
+    std::fs::create_dir_all(src.join("sub")).unwrap();
+    std::fs::write(src.join("top.txt"), b"top").unwrap();
+    std::fs::write(src.join("sub/mid.txt"), b"mid").unwrap();
+    let up = backend.execute(Request {
+        command: gcsf::Command::Upload(
+            src,
+            gcsf::uri::DriveUri::parse("drive://archives/tree/").unwrap(),
+        ),
+        profile: Some("personal".into()),
+        dry_run: false,
+        overwrite: false,
+        recursive: true,
+    });
+    let Success::Batch(batch) = up.unwrap() else {
+        panic!("expected batch")
+    };
+    assert_eq!(batch.len(), 2);
+    assert!(batch.iter().all(|e| e.outcome == "uploaded"));
+    let listed = backend.execute(Request {
+        command: gcsf::Command::List(gcsf::uri::DriveUri::parse("drive://archives/tree/").unwrap()),
+        profile: Some("personal".into()),
+        dry_run: false,
+        overwrite: false,
+        recursive: true,
+    });
+    let Success::List(files) = listed.unwrap() else {
+        panic!("expected list")
+    };
+    let names: Vec<&str> = files.iter().map(|f| f.name.as_str()).collect();
+    assert!(
+        names.contains(&"top.txt") && names.contains(&"mid.txt"),
+        "{names:?}"
     );
     server.stop();
 }

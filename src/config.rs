@@ -133,7 +133,14 @@ pub fn save_config(home: &Path, profile: &str, config: &Config) -> io::Result<()
     let bytes = serde_json::to_vec_pretty(&value)
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "cannot encode config"))?;
     let path = config_path(home, profile);
-    let tmp = path.with_extension("json.tmp");
+    // Unique temp name per process so concurrent invocations never
+    // clobber each other's staging file; rename is atomic.
+    let mut suffix = String::new();
+    let mut rand = [0u8; 8];
+    if getrandom::fill(&mut rand).is_ok() {
+        suffix = rand.iter().map(|b| format!("{b:02x}")).collect();
+    }
+    let tmp = path.with_extension(format!("json.{}.{suffix}", std::process::id()));
     {
         let mut file = fs::File::create(&tmp)?;
         file.write_all(&bytes)?;
@@ -145,6 +152,10 @@ pub fn save_config(home: &Path, profile: &str, config: &Config) -> io::Result<()
         let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
     }
     fs::rename(&tmp, &path)?;
+    // Sync the directory so the rename itself survives a crash.
+    if let Ok(dir_file) = std::fs::File::open(&dir) {
+        let _ = dir_file.sync_all();
+    }
     Ok(())
 }
 
