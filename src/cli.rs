@@ -8,12 +8,16 @@ use std::io::{self, Write};
 use std::path::PathBuf;
 
 const HELP: &str = "\
-gcsf — Google Drive transfer CLI (groundwork; no backend)\n\n\
-Usage:\n  gcsf ls <drive://root/path>\n  gcsf stat <drive://root/path>\n  \
+gcsf — Google Drive transfer CLI (S3-shaped)\n\n\
+Usage:\n  gcsf login --client-json FILE [--profile NAME]\n  \
+gcsf auth status [--profile NAME]\n  \
+gcsf mb drive://alias [--dryrun]\n  \
+gcsf ls <drive://root/path>\n  gcsf stat <drive://root/path>\n  \
 gcsf cp <local> <drive://root/path> [--dryrun] [--overwrite]\n  \
 gcsf cp <drive://root/path> <local> [--dryrun] [--overwrite]\n\n\
 Global: --profile NAME, --output json|text, --json, --help, --version\n\
-No network, account access, local copies, or transfers are implemented.\n";
+Mounting is not supported. Interactive login is explicit; all other\n\
+commands are noninteractive.\n";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Output {
@@ -25,6 +29,18 @@ enum Entry {
     Help,
     Version,
     Operation(Command, Option<String>),
+    Login {
+        profile: Option<String>,
+        client_json: Option<PathBuf>,
+    },
+    AuthStatus {
+        profile: Option<String>,
+    },
+    MakeBucket {
+        alias: String,
+        profile: Option<String>,
+        dry_run: bool,
+    },
 }
 
 enum Operand {
@@ -53,6 +69,7 @@ fn parse(
     let mut words = Vec::new();
     let mut output_seen = None;
     let mut profile = None;
+    let mut client_json: Option<PathBuf> = None;
     let mut meta = None;
     let mut usage_error = None;
     while let Some(arg) = parser.next().map_err(|_| "invalid arguments")? {
@@ -88,6 +105,14 @@ fn parse(
             }
             Long("dryrun") => *dry_run = true,
             Long("overwrite") => *overwrite = true,
+            Long("client-json") => {
+                let value = parser.value().map_err(|_| "missing --client-json path")?;
+                if client_json.is_some() {
+                    usage_error = Some("expected one --client-json");
+                } else {
+                    client_json = Some(value.into());
+                }
+            }
             Long("help") | Short('h') => meta = Some(Entry::Help),
             Long("version") | Short('V') => meta = Some(Entry::Version),
             Value(value) => match value.into_string() {
@@ -108,8 +133,54 @@ fn parse(
         };
     }
 
+    if client_json.is_some() && !matches!(words.first().map(String::as_str), Some("login")) {
+        return Err("--client-json is accepted only for login");
+    }
     let mut words = words.into_iter();
-    let name = words.next().ok_or("expected cp, ls or stat; see --help")?;
+    let name = words
+        .next()
+        .ok_or("expected login, auth, mb, cp, ls or stat; see --help")?;
+    if name == "login" {
+        if words.next().is_some() || *dry_run || *overwrite {
+            return Err("login takes only --client-json and --profile");
+        }
+        return Ok(Entry::Login {
+            profile,
+            client_json,
+        });
+    }
+    if name == "auth" {
+        let sub = words.next().ok_or("expected `auth status`")?;
+        if sub != "status"
+            || words.next().is_some()
+            || *dry_run
+            || *overwrite
+            || client_json.is_some()
+        {
+            return Err("expected `auth status` only");
+        }
+        return Ok(Entry::AuthStatus { profile });
+    }
+    if name == "mb" {
+        if *overwrite {
+            return Err("--overwrite is accepted only for cp");
+        }
+        let value = words.next().ok_or("expected one drive://alias operand")?;
+        let Operand::Remote(remote) = operand(value)? else {
+            return Err("mb requires a drive://alias operand");
+        };
+        if words.next().is_some() {
+            return Err("unexpected extra operand");
+        }
+        if !remote.path().is_empty() {
+            return Err("mb takes a bare drive://alias, not a path");
+        }
+        return Ok(Entry::MakeBucket {
+            alias: remote.root().to_owned(),
+            profile,
+            dry_run: *dry_run,
+        });
+    }
     if name != "cp" && (*dry_run || *overwrite) {
         return Err("--dryrun and --overwrite are accepted only for cp");
     }
@@ -140,7 +211,7 @@ fn parse(
                 _ => return Err(error),
             }
         }
-        _ => return Err("unsupported command; expected cp, ls or stat"),
+        _ => return Err("unsupported command; expected login, auth, mb, cp, ls or stat"),
     };
     if words.next().is_some() {
         return Err("unexpected extra operand");
@@ -155,19 +226,62 @@ pub struct Request {
     pub overwrite: bool,
 }
 
+#[derive(Debug)]
 pub enum Success {
     List(Vec<File>),
     Stat(File),
     Copy(File),
+    Planned(File),
+    MakeBucket(File),
+    Authenticated {
+        account: Option<String>,
+        scope: String,
+    },
+    Status {
+        authenticated: bool,
+        account: Option<String>,
+        scope: Option<String>,
+    },
 }
 
+#[derive(Debug)]
 pub enum Failure {
     Unavailable,
     Drive(DriveError),
+    /// Local/config/IO failure not attributable to Drive.
+    Local(&'static str),
 }
 
 pub trait Backend {
+    /// Select the profile for this invocation. `run` calls this
+    /// whenever `--profile` was supplied, before dispatch.
+    fn set_profile(&mut self, _profile: String) {}
+
     fn execute(&mut self, request: Request) -> Result<Success, Failure>;
+
+    fn login(
+        &mut self,
+        profile: Option<String>,
+        client_json: Option<PathBuf>,
+    ) -> Result<Success, Failure> {
+        let _ = (profile, client_json);
+        Err(Failure::Unavailable)
+    }
+
+    fn auth_status(&mut self, profile: Option<String>) -> Result<Success, Failure> {
+        let _ = profile;
+        Err(Failure::Unavailable)
+    }
+
+    fn make_bucket(
+        &mut self,
+        alias: String,
+        profile: Option<String>,
+        dry_run: bool,
+    ) -> Result<Success, Failure> {
+        let _ = (alias, profile, dry_run);
+        Err(Failure::Unavailable)
+    }
 }
 
 pub struct Unavailable;
@@ -204,6 +318,7 @@ fn failure(error: Failure) -> (u8, &'static str, &'static str, bool) {
             (8, "integrity", "Drive bytes cannot be verified", false)
         }
         Failure::Drive(_) => (9, "rejected", "Drive operation rejected", false),
+        Failure::Local(message) => (9, "local", message, false),
     }
 }
 
@@ -244,6 +359,9 @@ pub fn run(
             return Ok(0);
         }
         Ok(Entry::Operation(command, profile)) => {
+            if let Some(profile) = &profile {
+                backend.set_profile(profile.clone());
+            }
             let operation = command.name();
             let summary = json!({
                 "direction": command.direction(),
@@ -261,6 +379,36 @@ pub fn run(
                 .map_err(failure);
             (Some(operation), summary, result)
         }
+        Ok(Entry::Login {
+            profile,
+            client_json,
+        }) => {
+            if let Some(profile) = &profile {
+                backend.set_profile(profile.clone());
+            }
+            let result = backend.login(profile, client_json).map_err(failure);
+            (Some("login"), serde_json::Value::Null, result)
+        }
+        Ok(Entry::AuthStatus { profile }) => {
+            if let Some(profile) = &profile {
+                backend.set_profile(profile.clone());
+            }
+            let result = backend.auth_status(profile).map_err(failure);
+            (Some("auth"), serde_json::Value::Null, result)
+        }
+        Ok(Entry::MakeBucket {
+            alias,
+            profile,
+            dry_run,
+        }) => {
+            if let Some(profile) = &profile {
+                backend.set_profile(profile.clone());
+            }
+            let result = backend
+                .make_bucket(alias, profile, dry_run)
+                .map_err(failure);
+            (Some("mb"), serde_json::Value::Null, result)
+        }
         Err(message) => (
             None,
             serde_json::Value::Null,
@@ -271,16 +419,37 @@ pub fn run(
         Ok(success) => {
             match output {
                 Output::Json => {
-                    let result = match success {
-                        Success::List(files) => {
-                            serde_json::Value::Array(files.into_iter().map(file_receipt).collect())
+                    let (outcome, result) = match success {
+                        Success::List(files) => (
+                            "verified",
+                            serde_json::Value::Array(files.into_iter().map(file_receipt).collect()),
+                        ),
+                        Success::Stat(file) | Success::Copy(file) => {
+                            ("verified", file_receipt(file))
                         }
-                        Success::Stat(file) | Success::Copy(file) => file_receipt(file),
+                        Success::Planned(file) => ("planned", file_receipt(file)),
+                        Success::MakeBucket(file) => ("created", file_receipt(file)),
+                        Success::Authenticated { account, scope } => (
+                            "authenticated",
+                            json!({ "account": account, "scope": scope }),
+                        ),
+                        Success::Status {
+                            authenticated,
+                            account,
+                            scope,
+                        } => (
+                            "status",
+                            json!({
+                                "authenticated": authenticated,
+                                "account": account,
+                                "scope": scope,
+                            }),
+                        ),
                     };
                     serde_json::to_writer(
                         &mut stdout,
                         &json!({
-                            "schema_version":1, "operation":operation, "outcome":"verified", "result":result,
+                            "schema_version":1, "operation":operation, "outcome":outcome, "result":result,
                         }),
                     )?;
                     writeln!(stdout)?;
@@ -288,7 +457,11 @@ pub fn run(
                 Output::Text => {
                     let files = match success {
                         Success::List(files) => files,
-                        Success::Stat(file) | Success::Copy(file) => vec![file],
+                        Success::Stat(file)
+                        | Success::Copy(file)
+                        | Success::Planned(file)
+                        | Success::MakeBucket(file) => vec![file],
+                        Success::Authenticated { .. } | Success::Status { .. } => Vec::new(),
                     };
                     for file in files {
                         writeln!(stdout, "{}\t{}", file.id, file.name.escape_debug())?;

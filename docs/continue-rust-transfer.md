@@ -38,27 +38,26 @@ journal entry is not remote confirmation. The production workflow no longer
 needs the mount; the legacy binary does need its macOS/macFUSE and signing
 environment if it is the only surviving recovery reader.
 
-## Next offline mile
+## Next mile — live vertical slice (done in this tree, awaiting owner gate)
 
-1. Wire the tested read adapter to a single bounded HTTP transport after
-   choosing the fleet TLS posture. It already specifies exact Drive v3 GETs
-   and offline fixtures verify complete pagination, scope, duplicates, stat
-   and staged download bytes. It is not connected to the CLI's live commands.
-   Support SHA-256 from Drive metadata, and determine the compatibility path
-   if a real binary archive only reports MD5; never skip or verify on size alone.
-2. Connect the fixture-tested write codec to h12tiny behind `upload::google::Wire`.
-   The scripted exchange already tests pre-generated IDs, initiation and
-   chunk requests, strict Google resumable-session Location validation,
-   308/Range offsets, known 403 quota reasons, and verified exact-ID lookup.
-   Qualify the actual transport adapter separately with a loopback fake:
-   proper query escaping, bounded headers and response reads, deadlines,
-   no following redirects, and no replay by the HTTP layer. Use the existing private disk store;
-   independently exercise recovery on the actual target filesystem. Never
-   log session locators or accept an unverified destination. The current
-   test-only CLI backend proves argument-to-receipt and no-clobber output;
-   keep the same dispatcher and build the production atomic publisher against
-   a real caller. Preserve old destinations on failure. This is not Google
-   login, live transfer, or power-loss proof.
+1. ✅ Read adapter wired to `h12tiny-client-sync` 0.9.0 (`tls` only, system
+   trust, Graviola). Loopback witnesses cover escaping, bounds, deadlines,
+   no redirects, no replay. SHA-256 from Drive metadata is enforced on
+   download; MD5-only objects are refused as unverifiable, never skipped
+   on size alone.
+2. ✅ Write codec wired behind `upload::google::Wire` on the same transport,
+   with `Google::with_origin` for loopback qualification. Production
+   atomic publisher (`src/publish.rs`) links a synced temp file into place
+   without clobbering; the end-to-end backend test proves upload → ls →
+   stat → verified download → no-clobber.
+3. OAuth: authorization code + PKCE (S256), 127.0.0.1 loopback callback,
+   private atomic token store, refresh on expiry. `login` / `auth status`
+   / `mb` are live. Still unqualified against a real Google account:
+   consent, scope, and the disposable-archive restore gate are owner-run.
+4. Verify the native Linux x86-64/aarch64 static musl and macOS arm64 build
+   gates, including no Swift, FUSE or local credential dependencies in the
+   new binary. Run the owner-operated credentials/consent and disposable
+   Drive restore gate only after approval; don't restart the crawler.
 3. Verify the native Linux x86-64/aarch64 static musl and macOS arm64 build
    gates, including no Swift, FUSE or local credential dependencies in the
    new binary. Run the owner-operated credentials/consent and disposable

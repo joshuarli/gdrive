@@ -214,6 +214,93 @@ fn download_verifies_complete_media_and_refuses_wrong_bytes_size_and_status() {
     }
 }
 
+/// MD5-only objects (legacy uploads that predate SHA-256 reporting)
+/// verify against MD5 when no SHA-256 is reported. Adapting rclone's
+/// `partialFields` handling, which requests `md5Checksum` alongside
+/// `sha256Checksum` and falls back when the latter is absent.
+#[test]
+fn md5_only_object_downloads_verified_by_md5() {
+    let mut metadata = archive();
+    let object = metadata.as_object_mut().unwrap();
+    object.remove("sha256Checksum");
+    object.insert(
+        "md5Checksum".into(),
+        json!("729cbf923b2a3d15fc396dbb25c75959"),
+    );
+    let mut drive = Drive::new(Fake(VecDeque::from([
+        root_metadata(),
+        select(json!({"files": [metadata.clone()]})),
+        receipt("/drive/v3/files/archive-id", vec![], metadata),
+        Exchange {
+            path: "/drive/v3/files/archive-id",
+            query: vec![("alt", "media")],
+            status: 200,
+            bytes: BYTES.to_vec(),
+        },
+    ])));
+    let mut stage = Cursor::new(Vec::new());
+    let file = drive.download(&root(), &archive_uri(), &mut stage).unwrap();
+    assert_eq!(
+        file.md5,
+        Some([
+            0x72, 0x9c, 0xbf, 0x92, 0x3b, 0x2a, 0x3d, 0x15, 0xfc, 0x39, 0x6d, 0xbb, 0x25, 0xc7,
+            0x59, 0x59
+        ])
+    );
+    assert_eq!(stage.into_inner(), BYTES);
+}
+
+#[test]
+fn md5_fallback_rejects_wrong_bytes_and_sha256_wins_when_present() {
+    // MD5-only with a wrong digest fails; SHA-256 present with a
+    // bogus MD5 still verifies (SHA-256 is authoritative).
+    let mut wrong = archive();
+    let obj = wrong.as_object_mut().unwrap();
+    obj.remove("sha256Checksum");
+    obj.insert(
+        "md5Checksum".into(),
+        json!("00000000000000000000000000000000"),
+    );
+    let mut corrupt = BYTES.to_vec();
+    corrupt[2] ^= 1;
+    let mut drive = Drive::new(Fake(VecDeque::from([
+        root_metadata(),
+        select(json!({"files": [wrong.clone()]})),
+        receipt("/drive/v3/files/archive-id", vec![], wrong),
+        Exchange {
+            path: "/drive/v3/files/archive-id",
+            query: vec![("alt", "media")],
+            status: 200,
+            bytes: corrupt,
+        },
+    ])));
+    let mut stage = Cursor::new(Vec::new());
+    assert_eq!(
+        drive.download(&root(), &archive_uri(), &mut stage),
+        Err(Error::Integrity)
+    );
+
+    let mut both = archive();
+    both.as_object_mut().unwrap().insert(
+        "md5Checksum".into(),
+        json!("00000000000000000000000000000000"),
+    );
+    let mut drive = Drive::new(Fake(VecDeque::from([
+        root_metadata(),
+        select(json!({"files": [both.clone()]})),
+        receipt("/drive/v3/files/archive-id", vec![], both),
+        Exchange {
+            path: "/drive/v3/files/archive-id",
+            query: vec![("alt", "media")],
+            status: 200,
+            bytes: BYTES.to_vec(),
+        },
+    ])));
+    let mut stage = Cursor::new(Vec::new());
+    assert!(drive.download(&root(), &archive_uri(), &mut stage).is_ok());
+    assert_eq!(stage.into_inner(), BYTES);
+}
+
 #[test]
 fn no_download_without_a_strong_digest_or_for_native_docs() {
     let mut metadata = archive();

@@ -10,7 +10,7 @@ const SESSION: &str =
 const CREATE: &str = "https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable";
 const GEN: &str =
     "https://www.googleapis.com/drive/v3/files/generateIds?count=1&space=drive&type=files";
-const META: &str = "https://www.googleapis.com/drive/v3/files/reserved-id?fields=id,name,mimeType,parents,trashed,size,sha256Checksum";
+const META: &str = "https://www.googleapis.com/drive/v3/files/reserved-id?fields=id,name,mimeType,parents,trashed,size,sha256Checksum,md5Checksum";
 
 struct Step {
     method: Method,
@@ -175,6 +175,119 @@ fn google_wire_records_lost_ack_then_resumes_from_inclusive_308_range() {
     assert_eq!(
         resume(&mut google, &mut store, &mut restarted, &intent, &mut file).unwrap(),
         value
+    );
+}
+
+/// 403 reason taxonomy adapted from rclone's `shouldRetry`: rate-limit
+/// reasons retry, quota reasons are fatal (never retryable), and an
+/// unrecognized 403 is an authorization failure.
+#[test]
+fn distinguishes_rate_limit_quota_and_denial_403s() {
+    fn error_reply(reason: &str) -> Reply {
+        Reply {
+            status: 403,
+            headers: Vec::new(),
+            body: serde_json::to_vec(&serde_json::json!({
+                "error": { "errors": [{ "reason": reason, "message": "x" }] }
+            }))
+            .unwrap(),
+        }
+    }
+    let cases = [
+        ("rateLimitExceeded", Error::Retryable),
+        ("userRateLimitExceeded", Error::Retryable),
+        ("downloadQuotaExceeded", Error::QuotaExceeded),
+        ("quotaExceeded", Error::QuotaExceeded),
+        ("storageQuotaExceeded", Error::QuotaExceeded),
+        ("teamDriveFileLimitExceeded", Error::QuotaExceeded),
+        ("insufficientFileSpace", Error::AuthorizationRequired),
+        ("authNotEnabled", Error::AuthorizationRequired),
+    ];
+    for (reason, expected) in cases {
+        let mut google = Google::new(
+            Script(VecDeque::from([step(
+                Method::Post,
+                CREATE,
+                Ok(error_reply(reason)),
+            )])),
+            "personal".into(),
+        );
+        let id = Identity {
+            bytes: (CHUNK + 9) as u64,
+            sha256: [0; 32],
+        };
+        assert_eq!(
+            google.begin(&intent(), "reserved-id", id),
+            Err(expected),
+            "reason {reason} must map to {expected:?}"
+        );
+    }
+    // A 403 with no JSON error body is still authorization, not a retry.
+    let mut google = Google::new(
+        Script(VecDeque::from([step(
+            Method::Post,
+            CREATE,
+            Ok(Reply {
+                status: 403,
+                headers: Vec::new(),
+                body: Vec::new(),
+            }),
+        )])),
+        "personal".into(),
+    );
+    let id = Identity {
+        bytes: (CHUNK + 9) as u64,
+        sha256: [0; 32],
+    };
+    assert_eq!(
+        google.begin(&intent(), "reserved-id", id),
+        Err(Error::AuthorizationRequired)
+    );
+}
+
+/// Real Google `Location` values append `session_crd` alongside
+/// `upload_id`; the validator must admit it (same safe charset) and
+/// still reject duplicates and unknown keys.
+#[test]
+fn session_location_admits_session_crd_and_rejects_unknown_keys() {
+    let real = "https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&upload_id=AEM5jnGSGrvE7yII5_lXO6ZYh-67eh3gn75OJ6I-i99xUr4eUlFMTz1R0mH2gOmRE7krfHsZcmwKwKnYSwBWD4h3rB86dzB31IsThRquOwNzxg&session_crd=AHSoBRWgWlYKJeqpzxqGNZ5v9-TE8sf63KD51_tHGkK1R_S4s9OXAMEcC-STDEpgXFcgu79gwWCxkrpaOlY";
+    let unknown = "https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&upload_id=fixture&session_crd=abc&extra=1";
+    let duplicate = "https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&upload_id=a&upload_id=b";
+    let id = Identity {
+        bytes: (CHUNK + 9) as u64,
+        sha256: [0; 32],
+    };
+    let mut google = Google::new(
+        Script(VecDeque::from([
+            step(
+                Method::Post,
+                CREATE,
+                reply(200, &[("location", real)], Value::Null),
+            ),
+            step(
+                Method::Post,
+                CREATE,
+                reply(200, &[("location", unknown)], Value::Null),
+            ),
+            step(
+                Method::Post,
+                CREATE,
+                reply(200, &[("location", duplicate)], Value::Null),
+            ),
+        ])),
+        "personal".into(),
+    );
+    assert_eq!(
+        google.begin(&intent(), "reserved-id", id),
+        Ok(real.to_owned())
+    );
+    assert_eq!(
+        google.begin(&intent(), "reserved-id", id),
+        Err(Error::InvalidReply)
+    );
+    assert_eq!(
+        google.begin(&intent(), "reserved-id", id),
+        Err(Error::InvalidReply)
     );
 }
 

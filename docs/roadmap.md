@@ -61,8 +61,9 @@ cover the implemented offline subset. Syntax/receipt tests run through the new
 binary. A nonempty resumable write/read roundtrip, complete paginated listing,
 and verification failure cases pass against an injected provider. A private
 disk receipt survives a writer process exit, and test-only CLI injection
-exercises verified no-clobber output. Live transport/login and production
-atomic local publication are not yet wired. Keep legacy state and defaults until migration and
+exercises verified no-clobber output. Live transport, OAuth login, and production
+atomic local publication are wired and loopback-qualified; the real
+account consent and disposable Drive restore gate remain owner-run. Keep legacy state and defaults until migration and
 recovery gates pass. Do not restart an archive crawl on the preview.
 
 

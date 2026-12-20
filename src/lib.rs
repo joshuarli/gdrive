@@ -1,8 +1,13 @@
 #![forbid(unsafe_code)]
 
+pub mod auth;
+pub mod backend;
 pub mod cli;
+pub mod config;
 pub mod copy;
 pub mod drive;
+pub mod http;
+pub mod publish;
 pub mod upload;
 pub mod uri;
 

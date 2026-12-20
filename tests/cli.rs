@@ -18,25 +18,21 @@ fn receipt(args: &[&str], code: i32) -> Value {
 
 #[test]
 fn non_tty_copy_has_a_single_typed_failure_and_never_claims_a_plan() {
+    // No root is bound in this test environment, so the live backend
+    // fails closed with conflict before any transfer is planned.
     let args = [
         "cp",
         "./missing.sqlite.zst",
         "drive://archives/letterboxd/",
         "--dryrun",
     ];
+    let result = receipt(&args, 6);
+    assert_eq!(result["error"]["category"], "conflict");
     assert_eq!(
-        receipt(&args, 3),
-        json!({
-            "schema_version": 1,
-            "operation": "cp",
-            "outcome": "failed",
-            "request": { "direction": "upload", "remote_operand": "directory", "dry_run": true, "overwrite": false },
-            "error": {
-                "category": "backend_unavailable", "retryable": false,
-                "message": "Drive backend not implemented; no plan or I/O performed"
-            }
-        })
+        result["request"],
+        json!({"direction": "upload", "remote_operand": "directory", "dry_run": true, "overwrite": false})
     );
+    assert!(!result.to_string().contains("missing"));
     let result = receipt(
         &[
             "--json",
@@ -45,7 +41,7 @@ fn non_tty_copy_has_a_single_typed_failure_and_never_claims_a_plan() {
             "./candidate",
             "--overwrite",
         ],
-        3,
+        6,
     );
     assert_eq!(
         result["request"],
@@ -89,15 +85,15 @@ fn syntax_errors_fail_before_any_operation() {
 #[test]
 fn read_operands_and_flag_separator() {
     assert_eq!(
-        receipt(&["--profile", "personal", "ls", "drive://archives"], 3)["operation"],
+        receipt(&["--profile", "personal", "ls", "drive://archives"], 6)["operation"],
         "ls"
     );
     assert_eq!(
-        receipt(&["stat", "drive://archives/%E9%9B%AA"], 3)["operation"],
+        receipt(&["stat", "drive://archives/%E9%9B%AA"], 6)["operation"],
         "stat"
     );
     assert_eq!(
-        receipt(&["cp", "--", "-prefix", "drive://archives/archive"], 3)["operation"],
+        receipt(&["cp", "--", "-prefix", "drive://archives/archive"], 6)["operation"],
         "cp"
     );
 }
@@ -105,11 +101,11 @@ fn read_operands_and_flag_separator() {
 #[test]
 fn explicit_text_routes_failure_to_stderr() {
     let output = cli(&["stat", "drive://archives/file", "--output", "text"]);
-    assert_eq!(output.status.code(), Some(3));
+    assert_eq!(output.status.code(), Some(6));
     assert!(output.stdout.is_empty());
     assert_eq!(
         String::from_utf8(output.stderr).unwrap(),
-        "gcsf: Drive backend not implemented; no plan or I/O performed\n"
+        "gcsf: Drive target is ambiguous or outside its bound root\n"
     );
 }
 
@@ -120,6 +116,6 @@ fn help_and_version_are_successful_without_a_provider() {
     assert!(help.stderr.is_empty());
     let help = String::from_utf8(help.stdout).unwrap();
     assert!(help.contains("drive://root/path"));
-    assert!(help.contains("No network"));
+    assert!(help.contains("Mounting is not supported"));
     assert_eq!(cli(&["--version"]).stdout, b"gcsf 0.1.0\n");
 }

@@ -1,9 +1,13 @@
-# Offline Rust CLI groundwork
+# Rust CLI contract (live vertical slice)
 
-The new Rust binary is named `gcsf`. It has no live Drive transport, network or
-credential access yet. It recognizes `cp`, `ls`, and `stat`, checks their operands,
-then returns a typed `backend_unavailable` error. It does not simulate a
-successful upload or a dry-run plan. Help and version return success.
+The new Rust binary is named `gcsf`. It implements `login`, `auth status`,
+`mb`, `ls`, `stat`, and single-file `cp` (both directions) against real
+Drive v3 through a bounded `h12tiny-client-sync` transport. It fails closed
+before any mutation when the profile has no bound root, no stored token, or
+an ambiguous destination. Help and version return success.
+
+Commands that have no live backend yet (recursive copy, sync, mv, rm)
+are rejected at parse time; nothing simulates a successful transfer.
 
 ```sh
 make rust-test
@@ -15,8 +19,9 @@ target/x86_64-unknown-linux-musl/release/gcsf cp ./archive.sqlite.zst drive://ar
 Local paths and Drive URIs are distinct operands. `cp` takes exactly one of
 each; a trailing slash or bare alias marks a directory operand, and a download
 requires an exact remote object. `--` permits local paths that begin with a dash.
-No recursive copy, streaming, remote-to-remote copy, aliases configured on Drive,
-or actual provider I/O ships here.
+No recursive copy, remote-to-remote copy, or batch sync ships here. Uploads
+use pre-generated IDs and a private disk checkpoint; downloads are verified
+against Drive SHA-256 metadata before atomic publication.
 
 URI aliases start with an ASCII alphanumeric and contain only ASCII
 alphanumerics, dots, hyphens, and underscores. Each remote path segment is
@@ -73,13 +78,12 @@ receipt and continues from the provider offset. This is process-exit recovery
 on the tested filesystems, not a power-loss or any filesystem guarantee.
 Use only a user-controlled local parent with no ACL delegating access.
 
-The same public CLI parser and dispatcher is exercised with a test-only
-provider and real local staging: list and stat report the uploaded fixture,
-reverse cp verifies it before publication, and a second cp preserves the
-existing target. The release binary has no test-provider switch and continues
-to fail closed until a production backend is wired. Empty upload,
-OAuth, real HTTP transport, production filesystem publication, overwrite and
-batch sync are not implemented or qualified.
+The production backend is exercised end to end against a loopback fake
+Drive server: `mb` binds or creates a root, resumable upload lands the
+bytes, `ls`/`stat` report them, and a reverse `cp` verifies SHA-256 before
+atomic publication (a second `cp` preserves the existing destination).
+`--dryrun` is proven to make no remote mutation. Empty uploads, recursive
+copy, batch sync, and `mv`/`rm` are not implemented or qualified.
 
 The Drive write codec follows the official
 [resumable upload guide](https://developers.google.com/workspace/drive/api/guides/manage-uploads)
@@ -88,5 +92,11 @@ A scripted raw exchange independently verifies POST initiation, exact bytes in
 the Content-Range, 308 inclusive range recovery, and one exact-ID metadata
 lookup after a lost acknowledgment. Only the documented creation-session
 origin and path are admitted. Other session URI shapes are deliberately
-unqualified; the client refuses them before sending bytes. The actual HTTP
-transport is not compiled or selected here.
+unqualified; the client refuses them before sending bytes. The HTTP
+transport (`src/http.rs`) is compiled into the binary and qualified by
+loopback tests for query escaping, header/body bounds, dispatch and read
+deadlines, no redirect following, and no replay after a dropped
+connection. OAuth uses authorization code with PKCE (S256) over a
+127.0.0.1 loopback callback; tokens are stored privately (0700/0600,
+atomic replacement) and refreshed without overwriting the previous
+token on failure.

@@ -72,6 +72,25 @@ impl DriveUri {
     pub fn is_directory(&self) -> bool {
         self.directory
     }
+
+    /// Last path segment, or `None` for a bare root.
+    pub fn file_name(&self) -> Option<&str> {
+        self.path.last().map(String::as_str)
+    }
+
+    /// Drop the last segment. A directory operand keeps its trailing
+    /// slash meaning; the parent of `drive://a/b/` is `drive://a/`.
+    pub fn parent(&self) -> Self {
+        let mut parent = self.clone();
+        parent.path.pop();
+        parent.directory = true;
+        parent
+    }
+
+    /// Drop the last segment, keeping the current directory flag.
+    pub fn pop(&mut self) -> Option<String> {
+        self.path.pop()
+    }
 }
 
 impl fmt::Display for DriveUri {

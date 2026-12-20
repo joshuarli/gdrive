@@ -52,6 +52,11 @@ pub enum Error {
     EmptyUnsupported,
     InvalidIntent,
     AuthorizationRequired,
+    /// Quota exhausted: fatal, not retryable. Mirrors rclone's
+    /// `shouldRetry`, which treats `downloadQuotaExceeded`,
+    /// `quotaExceeded`, `storageQuotaExceeded`, and
+    /// `teamDriveFileLimitExceeded` as fatal (its StopOn*Limit).
+    QuotaExceeded,
     ChangedSource,
     Conflict,
     InvalidReply,

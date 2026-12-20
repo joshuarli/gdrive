@@ -5,7 +5,6 @@ use std::borrow::Cow;
 use std::io;
 
 const ORIGIN: &str = "https://www.googleapis.com";
-const UPLOAD: &str = "https://www.googleapis.com/upload/drive/v3/files?";
 const MAX_JSON: usize = 64 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -13,6 +12,7 @@ pub enum Method {
     Get,
     Post,
     Put,
+    Patch,
 }
 
 // Do not Debug-print this type: a session request contains a private locator.
@@ -38,11 +38,25 @@ pub trait Wire {
 pub struct Google<W> {
     wire: W,
     scope: String,
+    origin: String,
+    upload: String,
 }
 
 impl<W: Wire> Google<W> {
     pub fn new(wire: W, scope: String) -> Self {
-        Self { wire, scope }
+        Self::with_origin(wire, scope, ORIGIN)
+    }
+
+    /// Test-only: point the codec at a loopback server. Session
+    /// validation stays strict: the returned `Location` must still use
+    /// the documented upload path under this origin.
+    pub fn with_origin(wire: W, scope: String, origin: &str) -> Self {
+        Self {
+            wire,
+            scope,
+            upload: format!("{origin}/upload/drive/v3/files?"),
+            origin: origin.trim_end_matches('/').to_owned(),
+        }
     }
 
     fn check(&self, intent: &Intent) -> Result<(), Error> {
@@ -60,13 +74,84 @@ impl<W: Wire> Google<W> {
         }
         Ok(reply)
     }
+
+    fn json_request(&mut self, method: Method, url: String, body: Vec<u8>) -> Result<Reply, Error> {
+        let mut headers = vec![("content-type", "application/json; charset=UTF-8".into())];
+        if !body.is_empty() {
+            headers.push(("content-length", body.len().to_string()));
+        }
+        self.send_request(Request {
+            method,
+            url: url.into(),
+            headers,
+            body: body.into(),
+        })
+    }
+
+    fn decode_created(&self, reply: Reply) -> Result<String, Error> {
+        require(&reply, 200)?;
+        let parsed: serde_json::Value =
+            serde_json::from_slice(&reply.body).map_err(|_| Error::InvalidReply)?;
+        parsed
+            .get("id")
+            .and_then(serde_json::Value::as_str)
+            .filter(|s| valid_id(s))
+            .map(str::to_owned)
+            .ok_or(Error::InvalidReply)
+    }
+
+    /// Create a folder under `parent` (empty = top level). Returns the
+    /// new folder ID. Callers must re-lookup before binding a root.
+    pub fn create_folder(
+        &mut self,
+        scope: &str,
+        name: &str,
+        parent: &str,
+    ) -> Result<String, Error> {
+        if scope != self.scope
+            || name.is_empty()
+            || name == "."
+            || name == ".."
+            || name
+                .chars()
+                .any(|c| c.is_control() || matches!(c, '/' | '\\'))
+            || (!parent.is_empty() && !valid_id(parent))
+        {
+            return Err(Error::InvalidIntent);
+        }
+        let mut metadata = serde_json::json!({
+            "name": name,
+            "mimeType": "application/vnd.google-apps.folder"
+        });
+        if !parent.is_empty() {
+            metadata["parents"] = serde_json::json!([parent]);
+        }
+        let body = serde_json::to_vec(&metadata).map_err(|_| Error::InvalidIntent)?;
+        let url = format!("{}/drive/v3/files", self.origin);
+        let reply = self.json_request(Method::Post, url, body)?;
+        self.decode_created(reply)
+    }
+
+    /// Trash an exact ID (never a permanent delete).
+    pub fn trash(&mut self, scope: &str, id: &str) -> Result<(), Error> {
+        if scope != self.scope || !valid_id(id) {
+            return Err(Error::InvalidIntent);
+        }
+        let url = format!("{}/drive/v3/files/{id}", self.origin);
+        let body = serde_json::to_vec(&serde_json::json!({ "trashed": true }))
+            .map_err(|_| Error::InvalidIntent)?;
+        let reply = self.json_request(Method::Patch, url, body)?;
+        require(&reply, 200)?;
+        Ok(())
+    }
 }
 
 impl<W: Wire> Provider for Google<W> {
     fn generate_id(&mut self, intent: &Intent) -> Result<String, Error> {
         self.check(intent)?;
         let reply = self.send_request(get(format!(
-            "{ORIGIN}/drive/v3/files/generateIds?count=1&space=drive&type=files"
+            "{}/drive/v3/files/generateIds?count=1&space=drive&type=files",
+            self.origin
         )))?;
         require(&reply, 200)?;
         let parsed: serde_json::Value =
@@ -88,7 +173,8 @@ impl<W: Wire> Provider for Google<W> {
             return Err(Error::InvalidIntent);
         }
         let reply = self.send_request(get(format!(
-            "{ORIGIN}/drive/v3/files/{id}?fields={}",
+            "{}/drive/v3/files/{id}?fields={}",
+            self.origin,
             crate::drive::FILE_FIELDS
         )))?;
         if reply.status == 404 {
@@ -125,7 +211,7 @@ impl<W: Wire> Provider for Google<W> {
         })).map_err(|_| Error::InvalidIntent)?;
         let reply = self.send_request(Request {
             method: Method::Post,
-            url: format!("{UPLOAD}uploadType=resumable").into(),
+            url: format!("{}uploadType=resumable", self.upload).into(),
             headers: vec![
                 ("content-type", "application/json; charset=UTF-8".into()),
                 ("content-length", body.len().to_string()),
@@ -141,12 +227,12 @@ impl<W: Wire> Provider for Google<W> {
         }
         require(&reply, 200)?;
         let locator = one(&reply, "location")?.ok_or(Error::InvalidReply)?;
-        check_session(locator)?;
+        check_session(locator, &self.upload)?;
         Ok(locator.to_owned())
     }
 
     fn probe(&mut self, session: &str, total: u64) -> Result<Ack, Error> {
-        check_session(session)?;
+        check_session(session, &self.upload)?;
         decode_ack(
             self.send_request(put(session, format!("bytes */{total}"), &[]))?,
             total,
@@ -154,7 +240,7 @@ impl<W: Wire> Provider for Google<W> {
     }
 
     fn send(&mut self, session: &str, start: u64, total: u64, bytes: &[u8]) -> Result<Ack, Error> {
-        check_session(session)?;
+        check_session(session, &self.upload)?;
         let limit = start
             .checked_add(bytes.len() as u64)
             .ok_or(Error::InvalidIntent)?;
@@ -190,24 +276,31 @@ fn put<'a>(url: &'a str, range: String, bytes: &'a [u8]) -> Request<'a> {
     }
 }
 
-fn check_session(location: &str) -> Result<(), Error> {
+fn check_session(location: &str, upload: &str) -> Result<(), Error> {
     // Qualify the documented create-session URI only. No alias, userinfo,
     // port changes, percent-encoded authority, fragments, or redirects.
-    let query = location.strip_prefix(UPLOAD).ok_or(Error::InvalidReply)?;
+    // Google appends `session_crd` (session credential) to the
+    // `Location` it returns; it uses the same safe charset as
+    // `upload_id` and carries no authority. Anything else is refused.
+    let query = location.strip_prefix(upload).ok_or(Error::InvalidReply)?;
     let mut id_seen = false;
     let mut mode_seen = false;
     for field in query.split('&') {
         let (name, value) = field.split_once('=').ok_or(Error::InvalidReply)?;
         match name {
-            "upload_id"
-                if !id_seen
-                    && !value.is_empty()
+            "upload_id" | "session_crd"
+                if !value.is_empty()
                     && value.len() <= 4096
                     && value.bytes().all(|b| {
                         b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~')
                     }) =>
             {
-                id_seen = true
+                if name == "upload_id" {
+                    if id_seen {
+                        return Err(Error::InvalidReply);
+                    }
+                    id_seen = true;
+                }
             }
             "uploadType" if !mode_seen && value == "resumable" => mode_seen = true,
             _ => return Err(Error::InvalidReply),
@@ -237,26 +330,49 @@ fn require(reply: &Reply, expected: u16) -> Result<(), Error> {
     match reply.status {
         x if x == expected => Ok(()),
         403 if rate_limited(&reply.body) => Err(Error::Retryable),
+        403 if quota_exceeded(&reply.body) => Err(Error::QuotaExceeded),
         401 | 403 => Err(Error::AuthorizationRequired),
         408 | 429 | 500..=599 => Err(Error::Retryable),
         _ => Err(Error::InvalidReply),
     }
 }
 
-fn rate_limited(body: &[u8]) -> bool {
+fn reasons(body: &[u8]) -> Vec<String> {
     serde_json::from_slice::<serde_json::Value>(body)
         .ok()
         .and_then(|value| {
             value["error"]["errors"].as_array().map(|errors| {
-                errors.iter().any(|item| {
-                    matches!(
-                        item["reason"].as_str(),
-                        Some("rateLimitExceeded" | "userRateLimitExceeded")
-                    )
-                })
+                errors
+                    .iter()
+                    .filter_map(|item| item["reason"].as_str().map(str::to_owned))
+                    .collect::<Vec<_>>()
             })
         })
-        .unwrap_or(false)
+        .unwrap_or_default()
+}
+
+fn rate_limited(body: &[u8]) -> bool {
+    reasons(body).iter().any(|reason| {
+        matches!(
+            reason.as_str(),
+            "rateLimitExceeded" | "userRateLimitExceeded"
+        )
+    })
+}
+
+/// Fatal quota reasons from rclone's `shouldRetry` taxonomy. These
+/// never become retryable: a drained upload/download quota, a full
+/// storage quota, or a Shared Drive file limit.
+fn quota_exceeded(body: &[u8]) -> bool {
+    reasons(body).iter().any(|reason| {
+        matches!(
+            reason.as_str(),
+            "downloadQuotaExceeded"
+                | "quotaExceeded"
+                | "storageQuotaExceeded"
+                | "teamDriveFileLimitExceeded"
+        )
+    })
 }
 
 fn decode_ack(reply: Reply, total: u64) -> Result<Ack, Error> {

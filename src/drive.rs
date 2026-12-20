@@ -5,7 +5,8 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::io::{self, Read, Write};
 
-pub(crate) const FILE_FIELDS: &str = "id,name,mimeType,parents,trashed,size,sha256Checksum";
+pub(crate) const FILE_FIELDS: &str =
+    "id,name,mimeType,parents,trashed,size,sha256Checksum,md5Checksum";
 const FOLDER: &str = "application/vnd.google-apps.folder";
 const MAX_METADATA: usize = 2 * 1024 * 1024;
 const MAX_LIST: usize = 100_000;
@@ -58,8 +59,20 @@ pub struct File {
     pub kind: Kind,
     pub bytes: Option<u64>,
     pub sha256: Option<[u8; 32]>,
+    /// MD5 fallback for objects that report only MD5 (legacy uploads).
+    /// SHA-256 always wins when both are present.
+    pub md5: Option<[u8; 16]>,
     pub(crate) parents: Vec<String>,
     pub(crate) trashed: bool,
+}
+
+impl File {
+    pub fn parents(&self) -> &[String] {
+        &self.parents
+    }
+    pub fn trashed(&self) -> bool {
+        self.trashed
+    }
 }
 
 pub struct Root {
@@ -83,6 +96,58 @@ pub struct Drive<T> {
 impl<T: Transport> Drive<T> {
     pub fn new(transport: T) -> Self {
         Self { transport }
+    }
+
+    /// Find a child of `parent` by exact name. Returns `Ok(None)` when
+    /// no match exists and `Ambiguous` when more than one does. Callers
+    /// must never pick the first of several.
+    pub fn find_in(&mut self, parent: &str, name: &str) -> Result<Option<File>, Error> {
+        if name.is_empty()
+            || name == "."
+            || name == ".."
+            || name
+                .chars()
+                .any(|c| c.is_control() || matches!(c, '/' | '\\'))
+        {
+            return Err(Error::Scope);
+        }
+        let matches = self.children(parent, Some(name))?;
+        match matches.len() {
+            0 => Ok(None),
+            1 => Ok(matches.into_iter().next()),
+            _ => Err(Error::Ambiguous(
+                matches.into_iter().map(|f| f.id).collect(),
+            )),
+        }
+    }
+
+    /// Find a top-level folder by exact name. Returns `Ok(None)` when no
+    /// folder matches and `Ambiguous` when more than one does. Callers must
+    /// never pick the first of several.
+    pub fn find_root_folder(&mut self, name: &str) -> Result<Option<File>, Error> {
+        if name.is_empty()
+            || name == "."
+            || name == ".."
+            || name
+                .chars()
+                .any(|c| c.is_control() || matches!(c, '/' | '\\'))
+        {
+            return Err(Error::Scope);
+        }
+        let matches = self.children("root", Some(name))?;
+        match matches.len() {
+            0 => Ok(None),
+            1 => {
+                let file = matches.into_iter().next().expect("one match");
+                if file.kind != Kind::Folder || file.trashed {
+                    return Ok(None);
+                }
+                Ok(Some(file))
+            }
+            _ => Err(Error::Ambiguous(
+                matches.into_iter().map(|f| f.id).collect(),
+            )),
+        }
     }
 
     /// List direct children of the requested real directory.
@@ -117,20 +182,27 @@ impl<T: Transport> Drive<T> {
         &mut self,
         root: &Root,
         uri: &DriveUri,
-        stage: &mut impl Write,
+        stage: &mut dyn Write,
     ) -> Result<File, Error> {
         let file = self.stat(root, uri)?;
         if file.kind != Kind::Binary || uri.is_directory() {
             return Err(Error::Unsupported);
         }
         let size = file.bytes.ok_or(Error::Unverifiable)?;
-        let expected = file.sha256.ok_or(Error::Unverifiable)?;
+        // Prefer SHA-256; fall back to MD5 only when the provider
+        // reports no SHA-256. Neither digest present is unverifiable.
+        let (use_sha256, expected_sha, expected_md5) = match (&file.sha256, &file.md5) {
+            (Some(sha), _) => (true, *sha, [0u8; 16]),
+            (None, Some(md5)) => (false, [0u8; 32], *md5),
+            (None, None) => return Err(Error::Unverifiable),
+        };
         let mut body = self.request(Get {
             path: format!("/drive/v3/files/{}", file.id),
             query: vec![("alt", "media".into())],
         })?;
         let mut received = 0u64;
-        let mut digest = Sha256::new();
+        let mut sha = Sha256::new();
+        let mut md5 = md5::Md5::new();
         let mut buffer = [0u8; 64 * 1024];
         loop {
             let n = body.read(&mut buffer).map_err(|_| Error::Io)?;
@@ -141,11 +213,21 @@ impl<T: Transport> Drive<T> {
             if received > size {
                 return Err(Error::Integrity);
             }
-            digest.update(&buffer[..n]);
+            if use_sha256 {
+                sha.update(&buffer[..n]);
+            } else {
+                md5.update(&buffer[..n]);
+            }
             stage.write_all(&buffer[..n]).map_err(|_| Error::Io)?;
         }
-        let actual: [u8; 32] = digest.finalize().into();
-        if received != size || actual != expected {
+        let verified = if use_sha256 {
+            let actual: [u8; 32] = sha.finalize().into();
+            actual == expected_sha
+        } else {
+            let actual: [u8; 16] = md5.finalize().into();
+            actual == expected_md5
+        };
+        if received != size || !verified {
             return Err(Error::Integrity);
         }
         Ok(file)
@@ -172,6 +254,11 @@ impl<T: Transport> Drive<T> {
             return Err(Error::TooManyResults);
         }
         serde_json::from_slice(&bytes).map_err(|_| Error::Malformed)
+    }
+
+    /// Fetch one file by exact ID. Public for root binding checks.
+    pub fn stat_by_id(&mut self, id: &str) -> Result<File, Error> {
+        self.metadata(id)
     }
 
     fn metadata(&mut self, id: &str) -> Result<File, Error> {
@@ -212,7 +299,11 @@ impl<T: Transport> Drive<T> {
             if let Some(rows) = object.get("files") {
                 for row in rows.as_array().ok_or(Error::Malformed)? {
                     let file = decode_file(row)?;
-                    if !file.parents.iter().any(|id| id == parent)
+                    // "root" is a pseudo-parent in Drive queries; real
+                    // top-level entries carry the opaque root folder ID
+                    // in `parents`, so only enforce membership for
+                    // concrete IDs.
+                    if (parent != "root" && !file.parents.iter().any(|id| id == parent))
                         || file.trashed
                         || name.is_some_and(|name| file.name != name)
                     {
@@ -323,15 +414,32 @@ pub(crate) fn decode_file(row: &Value) -> Result<File, Error> {
         .get("sha256Checksum")
         .map(|s| s.as_str().and_then(decode_digest).ok_or(Error::Malformed))
         .transpose()?;
+    let md5 = row
+        .get("md5Checksum")
+        .map(|s| s.as_str().and_then(decode_md5).ok_or(Error::Malformed))
+        .transpose()?;
     Ok(File {
         id: id.into(),
         name: name.into(),
         kind,
         bytes,
         sha256,
+        md5,
         parents,
         trashed,
     })
+}
+
+fn decode_md5(text: &str) -> Option<[u8; 16]> {
+    if text.len() != 32 || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let mut bytes = [0u8; 16];
+    for (out, pair) in bytes.iter_mut().zip(text.as_bytes().as_chunks::<2>().0) {
+        let s = std::str::from_utf8(pair).ok()?;
+        *out = u8::from_str_radix(s, 16).ok()?;
+    }
+    Some(bytes)
 }
 
 fn decode_digest(text: &str) -> Option<[u8; 32]> {
