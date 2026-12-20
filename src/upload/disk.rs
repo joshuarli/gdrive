@@ -3,6 +3,7 @@
 use super::{Checkpoint, Identity, Intent, Receipt};
 use crate::private::{Lock, PrivateDir, invalid};
 use serde_json::{Value, json};
+use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -30,10 +31,7 @@ impl DiskCheckpoint {
     }
 
     pub fn load(&self) -> io::Result<Option<Receipt>> {
-        self.dir
-            .read(RECORD, MAX)?
-            .map(|bytes| decode(&bytes))
-            .transpose()
+        load(&self.dir)
     }
 
     /// Discard the stored receipt under the exclusive lock.
@@ -48,6 +46,29 @@ impl DiskCheckpoint {
         self.dir.remove(LOCK)?;
         std::fs::remove_dir(&self.path)
     }
+}
+
+/// Read the receipt in `path` without changing the directory. Fails with
+/// `WouldBlock` while its writer is running.
+pub fn peek(path: &Path) -> io::Result<Option<Receipt>> {
+    let Some(dir) = PrivateDir::open(path)? else {
+        return Ok(None);
+    };
+    let _lock = match File::open(path.join(LOCK)) {
+        Ok(file) => {
+            file.try_lock().map_err(io::Error::from)?;
+            Some(file)
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e),
+    };
+    load(&dir)
+}
+
+fn load(dir: &PrivateDir) -> io::Result<Option<Receipt>> {
+    dir.read(RECORD, MAX)?
+        .map(|bytes| decode(&bytes))
+        .transpose()
 }
 
 impl Checkpoint for DiskCheckpoint {

@@ -196,16 +196,23 @@ fn a_pre_rename_profile_is_imported_once_and_left_untouched() {
         legacy_token().to_string().as_bytes(),
     );
     let legacy = host.path(".gcsf/profiles/default");
+    let lock = Path::new(&path).with_file_name(".upload-receipt.lock");
     private(&legacy.join("uploads").join(path), &receipt);
     let before = files(&legacy);
+
+    let running = legacy.join("uploads").join(lock);
+    private(&running, b"");
+    let held = std::fs::File::open(&running).unwrap();
+    held.lock().unwrap();
+    host.run(&["auth", "status"], 9);
+    drop(held);
+    std::fs::remove_file(running).unwrap();
 
     let status = host.run(&["auth", "status"], 0);
     assert_eq!(status["result"]["account"], ACCOUNT);
     assert_eq!(status["result"]["roots"], json!(["archives"]));
     assert_eq!(host.store("default").load().unwrap().unwrap(), profile());
-    for (path, bytes) in before {
-        assert_eq!(std::fs::read(legacy.join(path)).unwrap(), bytes);
-    }
+    assert_eq!(files(&legacy), before);
 
     host.state().chunk_budget = None;
     host.run(&["cp", "large", "drive://archives/"], 0);

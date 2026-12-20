@@ -1,6 +1,6 @@
 //! Atomic local publication of a verified download.
 
-use rustix::fs::OFlags;
+use rustix::fs::{CWD, OFlags, RenameFlags, renameat_with};
 use rustix::process::geteuid;
 use sha2::{Digest, Sha256};
 use std::fs::{File, OpenOptions, Permissions};
@@ -44,11 +44,11 @@ pub fn publish(
         stage.sync_all()?;
         match existing {
             Existing::Replace => std::fs::rename(&tmp, dest)?,
-            Existing::Keep => std::fs::hard_link(&tmp, dest)?,
+            Existing::Keep => renameat_with(CWD, &tmp, CWD, dest, RenameFlags::NOREPLACE)?,
         }
         Ok(())
     })();
-    if result.is_err() || existing == Existing::Keep {
+    if result.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
     result?;

@@ -4,7 +4,8 @@
 use crate::auth::Token;
 use crate::private::{PrivateDir, invalid};
 use crate::profile::{self, Profile, Store};
-use crate::upload::{Checkpoint, disk::DiskCheckpoint};
+use crate::upload::Checkpoint;
+use crate::upload::disk::{self, DiskCheckpoint};
 use serde_json::Value;
 use std::io;
 use std::path::Path;
@@ -57,8 +58,7 @@ fn import_checkpoints(uploads: &Path, store: &Store) -> io::Result<()> {
         if !entry.file_type()?.is_dir() {
             continue;
         }
-        let old = DiskCheckpoint::open(&entry.path())?;
-        let receipt = match old.load() {
+        let receipt = match disk::peek(&entry.path()) {
             Ok(Some(receipt)) => receipt,
             Ok(None) => continue,
             Err(e) if e.kind() == io::ErrorKind::InvalidData => continue,

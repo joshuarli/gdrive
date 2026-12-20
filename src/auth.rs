@@ -6,7 +6,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::fmt;
 use std::io::{self, Read, Write};
-use std::net::TcpListener;
+use std::net::{TcpListener, TcpStream};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub const AUTH_URL: &str = "https://accounts.google.com/o/oauth2/v2/auth";
@@ -23,7 +23,6 @@ pub enum AuthError {
     Client,
     Timeout,
     Callback,
-    StateMismatch,
     Denied,
     /// Google could not be reached, or asked for a later retry.
     Network,
@@ -193,9 +192,10 @@ fn parse_query(query: &str) -> Result<Vec<(String, String)>, AuthError> {
         .collect()
 }
 
-/// Serve the loopback callback on an already-bound listener (bind only
-/// to 127.0.0.1). Returns the authorization `code`; validates `state`
-/// and rejects error callbacks.
+/// Serve the loopback callback on an already-bound listener (bind only to
+/// 127.0.0.1) and return the authorization `code`. Requests without the
+/// expected `state` are refused and waiting continues: browsers open idle
+/// connections, and any local process can reach the port.
 pub fn wait_for_callback(
     listener: &TcpListener,
     state: &str,
@@ -203,82 +203,62 @@ pub fn wait_for_callback(
 ) -> Result<String, AuthError> {
     let deadline = Instant::now() + timeout;
     listener.set_nonblocking(true).map_err(AuthError::from)?;
-    loop {
-        if Instant::now() > deadline {
-            return Err(AuthError::Timeout);
-        }
-        match listener.accept() {
-            Ok((mut stream, _)) => {
-                // Accepted sockets inherit O_NONBLOCK from the listener
-                // on some platforms; poll reads until the deadline
-                // instead of failing on the first WouldBlock.
-                let mut buf = [0u8; 4096];
-                let mut filled = 0usize;
-                loop {
-                    if Instant::now() > deadline {
-                        return Err(AuthError::Timeout);
-                    }
-                    match stream.read(&mut buf[filled..]) {
-                        Ok(0) => break,
-                        Ok(n) => {
-                            filled += n;
-                            if filled >= buf.len()
-                                || buf[..filled].windows(4).any(|w| w == b"\r\n\r\n")
-                            {
-                                break;
-                            }
-                        }
-                        Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                            std::thread::sleep(Duration::from_millis(10));
-                        }
-                        Err(e) => return Err(AuthError::from(e)),
-                    }
-                }
-                let request = String::from_utf8_lossy(&buf[..filled]);
-                let first_line = request.lines().next().unwrap_or("");
-                let Some(target) = first_line.split_whitespace().nth(1) else {
-                    continue;
-                };
-                let Some(query) = target.split_once('?').map(|(_, q)| q) else {
-                    continue;
-                };
-                let params = parse_query(query).map_err(|_| AuthError::Callback)?;
-                let find = |key: &str| {
-                    params
-                        .iter()
-                        .find(|(k, _)| k == key)
-                        .map(|(_, v)| v.as_str())
-                };
-                if let Some(error) = find("error") {
-                    let _ = stream.write_all(
-                        b"HTTP/1.1 200 OK\r\nContent-Length: 13\r\nConnection: close\r\n\r\nlogin failed\n",
-                    );
-                    return Err(if error == "access_denied" {
-                        AuthError::Denied
-                    } else {
-                        AuthError::Callback
-                    });
-                }
-                if find("state") != Some(state) {
-                    let _ = stream.write_all(
-                        b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-                    );
-                    return Err(AuthError::StateMismatch);
-                }
-                let Some(code) = find("code").filter(|c| !c.is_empty()) else {
-                    return Err(AuthError::Callback);
-                };
-                let _ = stream.write_all(
-                    b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
-                );
-                return Ok(code.to_owned());
-            }
+    while Instant::now() < deadline {
+        let mut stream = match listener.accept() {
+            Ok((stream, _)) => stream,
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
                 std::thread::sleep(Duration::from_millis(50));
+                continue;
             }
             Err(e) => return Err(AuthError::from(e)),
+        };
+        let params = read_query(&mut stream).unwrap_or_default();
+        let find = |key: &str| {
+            params
+                .iter()
+                .find(|(k, _)| k == key)
+                .map(|(_, v)| v.as_str())
+        };
+        if find("state") != Some(state) {
+            let _ = stream.write_all(
+                b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            );
+            continue;
+        }
+        let (body, result) = match (find("error"), find("code")) {
+            (Some("access_denied"), _) => ("login failed", Err(AuthError::Denied)),
+            (None, Some(code)) if !code.is_empty() => ("ok", Ok(code.to_owned())),
+            _ => ("login failed", Err(AuthError::Callback)),
+        };
+        let _ = write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        return result;
+    }
+    Err(AuthError::Timeout)
+}
+
+/// The query of one HTTP request, or none if the client stalls or sends
+/// anything else.
+fn read_query(stream: &mut TcpStream) -> Option<Vec<(String, String)>> {
+    const PATIENCE: Duration = Duration::from_secs(2);
+    let deadline = Instant::now() + PATIENCE;
+    stream.set_nonblocking(false).ok()?;
+    let mut buf = [0u8; 4096];
+    let mut filled = 0;
+    while !buf[..filled].windows(4).any(|w| w == b"\r\n\r\n") {
+        let left = deadline.checked_duration_since(Instant::now())?;
+        stream.set_read_timeout(Some(left.max(Duration::from_millis(1)))).ok()?;
+        match stream.read(&mut buf[filled..]) {
+            Ok(0) | Err(_) => return None,
+            Ok(n) => filled += n,
         }
     }
+    let request = std::str::from_utf8(&buf[..filled]).ok()?;
+    let target = request.lines().next()?.split_whitespace().nth(1)?;
+    parse_query(target.split_once('?')?.1).ok()
 }
 
 /// Exchange the refresh token for a new access token. Google may omit the
@@ -418,8 +398,7 @@ fn decode_b64url(text: &str) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::{Read, Write};
-    use std::net::TcpStream;
+    use std::net::SocketAddr;
 
     #[test]
     fn pkce_pair_is_s256_and_unpadded() {
@@ -508,47 +487,37 @@ mod tests {
         assert!(parse_query("bare").is_err());
     }
 
-    fn drive_callback(path: &str, state: &str) -> AuthError {
+    fn visit(address: SocketAddr, target: &str) {
+        let mut client = TcpStream::connect(address).unwrap();
+        write!(client, "GET {target} HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
+        let _ = client.read(&mut [0; 64]);
+    }
+
+    fn callback(visits: impl FnOnce(SocketAddr)) -> Result<String, AuthError> {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let expected = state.to_owned();
+        let address = listener.local_addr().unwrap();
         let waiter = std::thread::spawn(move || {
-            wait_for_callback(&listener, &expected, Duration::from_secs(5))
+            wait_for_callback(&listener, "expected", Duration::from_secs(20))
         });
-        let mut client = TcpStream::connect(("127.0.0.1", port)).unwrap();
-        client
-            .write_all(format!("GET {path} HTTP/1.1\r\nHost: x\r\n\r\n").as_bytes())
-            .unwrap();
-        let mut buf = [0u8; 64];
-        let _ = client.read(&mut buf);
-        waiter.join().unwrap().unwrap_err()
+        visits(address);
+        waiter.join().unwrap()
     }
 
     #[test]
-    fn callback_rejects_wrong_state_and_denial() {
-        assert_eq!(
-            drive_callback("/?code=abc&state=wrong", "expected"),
-            AuthError::StateMismatch
-        );
-        assert_eq!(
-            drive_callback("/?error=access_denied&state=expected", "expected"),
-            AuthError::Denied
-        );
+    fn only_a_request_with_the_expected_state_ends_the_wait() {
+        let code = callback(|address| {
+            let _idle = TcpStream::connect(address).unwrap();
+            for other in ["/favicon.ico", "/?bare", "/?code=abc&state=wrong", "/?error=access_denied"] {
+                visit(address, other);
+            }
+            visit(address, "/?code=auth-code&state=expected");
+        });
+        assert_eq!(code.unwrap(), "auth-code");
     }
 
     #[test]
-    fn callback_returns_code_on_matching_state() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let waiter = std::thread::spawn(move || {
-            wait_for_callback(&listener, "expected", Duration::from_secs(5))
-        });
-        let mut client = TcpStream::connect(("127.0.0.1", port)).unwrap();
-        client
-            .write_all(b"GET /?code=auth-code&state=expected HTTP/1.1\r\nHost: x\r\n\r\n")
-            .unwrap();
-        let mut buf = [0u8; 64];
-        let _ = client.read(&mut buf);
-        assert_eq!(waiter.join().unwrap().unwrap(), "auth-code");
+    fn a_refused_consent_is_reported() {
+        let denied = callback(|address| visit(address, "/?error=access_denied&state=expected"));
+        assert_eq!(denied.unwrap_err(), AuthError::Denied);
     }
 }
