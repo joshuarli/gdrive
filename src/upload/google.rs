@@ -203,7 +203,7 @@ impl<W: Wire> Provider for Google<W> {
 
     fn begin(&mut self, intent: &Intent, id: &str, object: Identity) -> Result<String, Error> {
         self.check(intent)?;
-        if !valid_id(id) || object.bytes == 0 {
+        if !valid_id(id) {
             return Err(Error::InvalidIntent);
         }
         let body = serde_json::to_vec(&serde_json::json!({
@@ -227,20 +227,51 @@ impl<W: Wire> Provider for Google<W> {
         }
         require(&reply, 200)?;
         let locator = one(&reply, "location")?.ok_or(Error::InvalidReply)?;
-        check_session(locator, &self.upload)?;
+        check_session(locator, &self.upload, None)?;
+        Ok(locator.to_owned())
+    }
+
+    /// Open a resumable update session for an existing object ID.
+    /// Initiation is `PATCH .../files/{id}?uploadType=resumable`;
+    /// the `Location` carries the `files/{id}?` prefix, and media
+    /// replaces the object's bytes under the same stable ID.
+    fn begin_update(
+        &mut self,
+        intent: &Intent,
+        id: &str,
+        object: Identity,
+    ) -> Result<String, Error> {
+        self.check(intent)?;
+        if !valid_id(id) {
+            return Err(Error::InvalidIntent);
+        }
+        let base = self.upload.trim_end_matches('?');
+        let reply = self.send_request(Request {
+            method: Method::Patch,
+            url: format!("{base}/{id}?uploadType=resumable").into(),
+            headers: vec![
+                ("x-upload-content-type", "application/octet-stream".into()),
+                ("x-upload-content-length", object.bytes.to_string()),
+            ],
+            body: Cow::Borrowed(&[]),
+        })?;
+        if reply.status == 409 {
+            return Err(Error::Retryable);
+        }
+        require(&reply, 200)?;
+        let locator = one(&reply, "location")?.ok_or(Error::InvalidReply)?;
+        check_session(locator, &self.upload, Some(id))?;
         Ok(locator.to_owned())
     }
 
     fn probe(&mut self, session: &str, total: u64) -> Result<Ack, Error> {
-        check_session(session, &self.upload)?;
-        decode_ack(
-            self.send_request(put(session, format!("bytes */{total}"), &[]))?,
-            total,
-        )
+        check_session_any(session, &self.upload)?;
+        let reply = self.send_request(put(session, format!("bytes */{total}"), &[]))?;
+        decode_ack(reply, total)
     }
 
     fn send(&mut self, session: &str, start: u64, total: u64, bytes: &[u8]) -> Result<Ack, Error> {
-        check_session(session, &self.upload)?;
+        check_session_any(session, &self.upload)?;
         let limit = start
             .checked_add(bytes.len() as u64)
             .ok_or(Error::InvalidIntent)?;
@@ -251,7 +282,8 @@ impl<W: Wire> Provider for Google<W> {
             return Err(Error::InvalidIntent);
         }
         let range = format!("bytes {start}-{}/{total}", limit - 1);
-        decode_ack(self.send_request(put(session, range, bytes))?, total)
+        let reply = self.send_request(put(session, range.clone(), bytes))?;
+        decode_ack(reply, total)
     }
 }
 
@@ -276,13 +308,52 @@ fn put<'a>(url: &'a str, range: String, bytes: &'a [u8]) -> Request<'a> {
     }
 }
 
-fn check_session(location: &str, upload: &str) -> Result<(), Error> {
+/// Validate a session locator for `probe`/`send`: create sessions
+/// use `files?`, update sessions use `files/{id}?`. The ID is not
+/// pinned here — `begin`/`begin_update` pin it at creation.
+fn check_session_any(location: &str, upload: &str) -> Result<(), Error> {
+    if location.strip_prefix(upload).is_some() {
+        return validate_session_query(location.strip_prefix(upload).ok_or(Error::InvalidReply)?);
+    }
+    let base = upload.strip_suffix('?').ok_or(Error::InvalidReply)?;
+    let rest = location.strip_prefix(base).ok_or(Error::InvalidReply)?;
+    let rest = rest.strip_prefix('/').ok_or(Error::InvalidReply)?;
+    let Some((id, query)) = rest.split_once('?') else {
+        return Err(Error::InvalidReply);
+    };
+    if id.is_empty()
+        || !id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~'))
+    {
+        return Err(Error::InvalidReply);
+    }
+    validate_session_query(query)
+}
+
+fn check_session(location: &str, upload: &str, target: Option<&str>) -> Result<(), Error> {
     // Qualify the documented create-session URI only. No alias, userinfo,
     // port changes, percent-encoded authority, fragments, or redirects.
     // Google appends `session_crd` (session credential) to the
     // `Location` it returns; it uses the same safe charset as
     // `upload_id` and carries no authority. Anything else is refused.
-    let query = location.strip_prefix(upload).ok_or(Error::InvalidReply)?;
+    // For an update, the `Location` targets `files/{id}/upload` under
+    // the same upload origin; the ID must match the intended object.
+    // Create sessions use `files?`; update sessions use
+    // `files/{id}?`. When a target ID is given, pin the prefix.
+    let query = if let Some(id) = target {
+        let update = upload
+            .strip_suffix('?')
+            .map(|base| format!("{base}/{id}?"))
+            .ok_or(Error::InvalidReply)?;
+        location.strip_prefix(&update).ok_or(Error::InvalidReply)?
+    } else {
+        location.strip_prefix(upload).ok_or(Error::InvalidReply)?
+    };
+    validate_session_query(query)
+}
+
+fn validate_session_query(query: &str) -> Result<(), Error> {
     let mut id_seen = false;
     let mut mode_seen = false;
     for field in query.split('&') {
@@ -378,7 +449,10 @@ fn quota_exceeded(body: &[u8]) -> bool {
 fn decode_ack(reply: Reply, total: u64) -> Result<Ack, Error> {
     match reply.status {
         200 | 201 => Ok(Ack::Complete),
-        404 | 410 => Ok(Ack::Expired),
+        // 409 means the session was opened as a create against an
+        // ID that now exists (stale checkpoint from an earlier
+        // create); treat it as expired so the caller re-begins.
+        404 | 409 | 410 => Ok(Ack::Expired),
         308 => {
             if one(&reply, "location")?.is_some() {
                 return Err(Error::InvalidReply);

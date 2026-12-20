@@ -15,14 +15,14 @@ use crate::auth::{AuthError, ClientCreds, Token, TokenStore, disk::DiskTokenStor
 use crate::cli::{Backend, Failure, Request, Success};
 use crate::config::{self, Config, RootBinding};
 use crate::drive::{Drive, Error as DriveError, File, Kind, Root};
-use crate::http::{Exchange, Http, TokenSource};
+use crate::http::{Http, TokenSource};
 use crate::publish;
 use crate::upload::disk::DiskCheckpoint;
 use crate::upload::google::Google;
 use crate::upload::{Intent, Verified, prepare, resume};
 use crate::uri::DriveUri;
 use std::fs::File as StdFile;
-use std::io::{self, Seek};
+use std::io;
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -57,7 +57,7 @@ impl Live {
     }
 
     fn config(&self) -> io::Result<Config> {
-        config::load_config(&self.home)
+        config::load_config(&self.home, &self.profile)
     }
 
     fn root_binding(&self, uri: &DriveUri) -> Result<RootBinding, Failure> {
@@ -132,7 +132,7 @@ struct Refresher {
 
 impl TokenSource for Refresher {
     fn token(&mut self) -> io::Result<String> {
-        let mut token = self.store.load()?.ok_or_else(|| {
+        let token = self.store.load()?.ok_or_else(|| {
             io::Error::new(io::ErrorKind::NotFound, "no stored token; run `gcsf login`")
         })?;
         if token
@@ -144,36 +144,21 @@ impl TokenSource for Refresher {
         let Some(refresh) = token.refresh.clone() else {
             return Ok(token.access.clone());
         };
-        let body = [
-            ("grant_type", "refresh_token"),
-            ("client_id", self.creds.client_id.as_str()),
-            ("refresh_token", refresh.as_str()),
-        ]
-        .iter()
-        .map(|(k, v)| format!("{k}={}", crate::http::encode_query(v)))
-        .collect::<Vec<_>>()
-        .join("&");
-        let reply = self
-            .refresh_http
-            .post_form(&self.token_url, &body)
-            .map_err(|_| io::Error::other("token refresh failed"))?;
-        let parsed: serde_json::Value = serde_json::from_slice(&reply.body)
-            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "bad refresh reply"))?;
-        let access = parsed
-            .get("access_token")
-            .and_then(serde_json::Value::as_str)
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "refresh denied"))?;
-        token.access = access.to_owned();
-        if let Some(scope) = parsed.get("scope").and_then(serde_json::Value::as_str) {
-            token.scope = scope.to_owned();
-        }
-        token.expires_at = parsed
-            .get("expires_in")
-            .and_then(serde_json::Value::as_u64)
-            .map(|s| Instant::now() + Duration::from_secs(s));
-        self.store.save(&token)?;
-        Ok(token.access.clone())
+        let refreshed = crate::auth::refresh_token(
+            &mut self.refresh_http,
+            &self.token_url,
+            &self.creds,
+            &refresh,
+        )
+        .map_err(|_| io::Error::other("token refresh failed"))?;
+        // Keep the previous account identity; the refresh grant does
+        // not return an id_token.
+        let refreshed = Token {
+            account: token.account,
+            ..refreshed
+        };
+        self.store.save(&refreshed)?;
+        Ok(refreshed.access.clone())
     }
 }
 
@@ -215,8 +200,39 @@ impl Backend for Live {
         client_json: Option<PathBuf>,
     ) -> Result<Success, Failure> {
         let profile = profile.unwrap_or_else(|| "default".to_owned());
-        let Some(client_json) = client_json else {
-            return Err(Failure::Local("login requires --client-json"));
+        let client_json = match client_json {
+            Some(path) => path,
+            None => {
+                // Re-consent with the persisted client, or guide the
+                // first-time Personal Mode setup.
+                let Some(client) = self
+                    .config()
+                    .ok()
+                    .and_then(|c| c.client)
+                    .filter(|c| !c.client_id.is_empty())
+                else {
+                    return Err(Failure::Local(
+                        "no OAuth client saved; create a Desktop OAuth client \
+                         in Google Cloud Console (project of your choice, \
+                         Drive API enabled) and run: \
+                         gcsf login --client-json <downloaded.json>",
+                    ));
+                };
+                let token = reauthorize(
+                    &self.home,
+                    &profile,
+                    &client,
+                    &mut |url| {
+                        open_url(url);
+                    },
+                    self.base.as_deref(),
+                )
+                .map_err(map_auth)?;
+                return Ok(Success::Authenticated {
+                    account: token.account,
+                    scope: token.scope,
+                });
+            }
         };
         let token = login(
             &self.home,
@@ -280,7 +296,7 @@ impl Backend for Live {
                     folder_id: file.id.clone(),
                     name: file.name.clone(),
                 });
-                config::save_config(&self.home, &config)
+                config::save_config(&self.home, &self.profile, &config)
                     .map_err(|_| Failure::Local("config save failed"))?;
                 Ok(Success::MakeBucket(file))
             }
@@ -310,7 +326,7 @@ impl Backend for Live {
                     folder_id: id,
                     name: file.name.clone(),
                 });
-                config::save_config(&self.home, &config)
+                config::save_config(&self.home, &self.profile, &config)
                     .map_err(|_| Failure::Local("config save failed"))?;
                 Ok(Success::MakeBucket(file))
             }
@@ -387,7 +403,6 @@ impl Live {
 
     fn upload(&self, request: &Request, local: &Path, uri: &DriveUri) -> Result<Success, Failure> {
         let root = self.root(uri)?;
-        let mut drive = self.drive().map_err(|_| Failure::Drive(DriveError::Io))?;
         // Directory operand: upload into that folder under the local
         // file's basename. Exact operand: the last segment is the name.
         let (parent_uri, name) = if uri.is_directory() {
@@ -403,60 +418,130 @@ impl Live {
                 .to_owned();
             (uri.parent(), name)
         };
-        let parent = drive.stat(&root, &parent_uri).map_err(map_drive)?;
+        // Hash the source once; admission is decided from this digest
+        // and shared by dry-run and execution.
+        let mut source = StdFile::open(local).map_err(|_| Failure::Drive(DriveError::Io))?;
+        let identity = crate::upload::identity(&mut source).map_err(map_upload)?;
+        let mut drive = self.drive().map_err(|_| Failure::Drive(DriveError::Io))?;
+        // Resolve the parent, creating missing intermediate folders
+        // (unless dry-run, which must make no mutation).
+        let parent = if request.dry_run {
+            drive.stat(&root, &parent_uri).map_err(map_drive)?
+        } else {
+            self.ensure_parent(&mut drive, &root, &parent_uri)?
+        };
         if parent.kind != Kind::Folder {
             return Err(Failure::Drive(DriveError::Unsupported));
         }
         let existing = drive.find_in(&parent.id, &name).map_err(map_drive)?;
-        if existing.is_some() && !request.overwrite {
-            return Err(Failure::Drive(DriveError::Scope));
-        }
-        let mut source = StdFile::open(local).map_err(|_| Failure::Drive(DriveError::Io))?;
-        if request.dry_run {
-            let size = source
-                .seek(io::SeekFrom::End(0))
-                .map_err(|_| Failure::Drive(DriveError::Io))?;
-            if size == 0 {
-                return Err(Failure::Drive(DriveError::Unverifiable));
+        let destination = match &existing {
+            Some(file) if file.kind == Kind::Folder => {
+                return Err(Failure::Drive(DriveError::Unsupported));
             }
+            Some(file) if file.kind != Kind::Binary => {
+                return Err(Failure::Drive(DriveError::Unsupported));
+            }
+            Some(file) => crate::copy::Destination::Binary(crate::copy::Binary {
+                bytes: file.bytes.unwrap_or(0),
+                digest: file.sha256.map(crate::copy::Digest::Sha256),
+            }),
+            None => crate::copy::Destination::Missing,
+        };
+        let admission = crate::copy::admit(
+            crate::copy::Binary {
+                bytes: identity.bytes,
+                digest: Some(crate::copy::Digest::Sha256(identity.sha256)),
+            },
+            destination,
+            request.overwrite,
+        )
+        .map_err(map_admission)?;
+        if request.dry_run {
             return Ok(Success::Planned(File {
-                id: parent.id.clone(),
+                id: existing.map_or(parent.id.clone(), |f| f.id),
                 name,
                 kind: Kind::Binary,
-                bytes: Some(size),
-                sha256: None,
+                bytes: Some(identity.bytes),
+                sha256: Some(identity.sha256),
                 md5: None,
-                parents: parent.parents().to_vec(),
+                parents: vec![parent.id.clone()],
                 trashed: false,
             }));
         }
+        let mut provider = self.google().map_err(|_| Failure::Drive(DriveError::Io))?;
+        let state_dir = profile_dir(&self.home, &self.profile)
+            .join("uploads")
+            .join(sanitize(&format!("{}-{}", parent.id, name)));
+        if let Some(dir) = state_dir.parent() {
+            std::fs::create_dir_all(dir).map_err(|_| Failure::Drive(DriveError::Io))?;
+        }
+        let mut store =
+            DiskCheckpoint::open(&state_dir).map_err(|_| Failure::Drive(DriveError::Io))?;
         let intent = Intent {
             scope: self.profile.clone(),
             parent: parent.id.clone(),
             name,
         };
-        let state_dir = profile_dir(&self.home, &self.profile)
-            .join("uploads")
-            .join(sanitize(&format!("{}-{}", parent.id, intent.name)));
-        if let Some(parent) = state_dir.parent() {
-            std::fs::create_dir_all(parent).map_err(|_| Failure::Drive(DriveError::Io))?;
-        }
-        let mut store =
-            DiskCheckpoint::open(&state_dir).map_err(|_| Failure::Drive(DriveError::Io))?;
-        let mut provider = self.google().map_err(|_| Failure::Drive(DriveError::Io))?;
-        let verified = match store.load().map_err(|_| Failure::Drive(DriveError::Io))? {
-            Some(mut receipt) => resume(
-                &mut provider,
-                &mut store,
-                &mut receipt,
-                &intent,
-                &mut source,
-            )
-            .map_err(map_upload)?,
-            None => {
-                let mut receipt = prepare(&mut provider, &mut store, intent.clone(), &mut source)
-                    .map_err(map_upload)?;
-                resume(
+        let verified = match admission {
+            crate::copy::Admission::SkipIdentical => {
+                return Ok(Success::Copy(
+                    existing.expect("skip requires an existing file"),
+                ));
+            }
+            crate::copy::Admission::Create => {
+                // A stored checkpoint for this destination resumes
+                // instead of starting a second create.
+                match store.load().map_err(|_| Failure::Drive(DriveError::Io))? {
+                    Some(mut receipt) => resume(
+                        &mut provider,
+                        &mut store,
+                        &mut receipt,
+                        &intent,
+                        &mut source,
+                    )
+                    .map_err(map_upload)?,
+                    None => {
+                        let mut receipt =
+                            prepare(&mut provider, &mut store, intent.clone(), &mut source)
+                                .map_err(map_upload)?;
+                        resume(
+                            &mut provider,
+                            &mut store,
+                            &mut receipt,
+                            &intent,
+                            &mut source,
+                        )
+                        .map_err(map_upload)?
+                    }
+                }
+            }
+            crate::copy::Admission::Replace => {
+                let existing_id = existing.expect("replace requires an existing file").id;
+                // Resume an in-flight replacement only when the
+                // checkpoint pins this destination to the same
+                // object; a stale checkpoint from a previous create
+                // (or a different source) is discarded.
+                let mut receipt = match store.load().map_err(|_| Failure::Drive(DriveError::Io))? {
+                    Some(receipt)
+                        if receipt.id() == existing_id
+                            && crate::upload::identity(&mut source)
+                                .map(|i| i == receipt.object())
+                                .unwrap_or(false) =>
+                    {
+                        receipt
+                    }
+                    _ => {
+                        store.reset().map_err(|_| Failure::Drive(DriveError::Io))?;
+                        crate::upload::prepare_update(
+                            &mut store,
+                            intent.clone(),
+                            existing_id,
+                            &mut source,
+                        )
+                        .map_err(map_upload)?
+                    }
+                };
+                crate::upload::resume_update(
                     &mut provider,
                     &mut store,
                     &mut receipt,
@@ -467,6 +552,35 @@ impl Live {
             }
         };
         Ok(Success::Copy(file_from(&verified)))
+    }
+
+    /// Resolve `parent_uri` to a folder, creating each missing
+    /// intermediate folder under its resolved parent. A missing leaf
+    /// is created too. Existing non-folder segments are `Unsupported`.
+    fn ensure_parent(
+        &self,
+        drive: &mut Drive<Http>,
+        root: &Root,
+        parent_uri: &DriveUri,
+    ) -> Result<File, Failure> {
+        if parent_uri.path().is_empty() {
+            return drive.stat(root, parent_uri).map_err(map_drive);
+        }
+        let mut parent_id = root.id().to_owned();
+        for segment in parent_uri.path() {
+            match drive.find_in(&parent_id, segment).map_err(map_drive)? {
+                Some(file) if file.kind == Kind::Folder => parent_id = file.id,
+                Some(_) => return Err(Failure::Drive(DriveError::Unsupported)),
+                None => {
+                    let mut google = self.google().map_err(|_| Failure::Drive(DriveError::Io))?;
+                    let id = google
+                        .create_folder(&self.profile, segment, &parent_id)
+                        .map_err(map_upload)?;
+                    parent_id = drive.stat_by_id(&id).map_err(map_drive)?.id;
+                }
+            }
+        }
+        drive.stat_by_id(&parent_id).map_err(map_drive)
     }
 }
 
@@ -499,7 +613,8 @@ fn map_upload(error: crate::upload::Error) -> Failure {
     use crate::upload::Error::*;
     match error {
         Retryable => Failure::Drive(DriveError::Retryable),
-        ChangedSource | InvalidIntent | Checkpoint | Io => Failure::Drive(DriveError::Io),
+        ChangedSource => Failure::Local("source changed during upload; re-run cp"),
+        InvalidIntent | Checkpoint | Io => Failure::Drive(DriveError::Io),
         EmptyUnsupported | Unverified => Failure::Drive(DriveError::Unverifiable),
         InvalidReply => Failure::Drive(DriveError::Malformed),
         AuthorizationRequired => Failure::Drive(DriveError::Auth),
@@ -510,18 +625,25 @@ fn map_upload(error: crate::upload::Error) -> Failure {
     }
 }
 
-/// Interactive login: bind the loopback listener first, hand the URL to
-/// `opener`, then exchange the code and persist the token privately.
-/// The previous token is only replaced after a successful exchange.
-pub fn login(
+/// Admission conflicts map to the same typed categories as the
+/// corresponding Drive errors, so dry-run and execution agree.
+fn map_admission(error: crate::copy::Conflict) -> Failure {
+    use crate::copy::Conflict::*;
+    Failure::Drive(match error {
+        Ambiguous => DriveError::Ambiguous(Vec::new()),
+        Unsupported => DriveError::Unsupported,
+        Unverifiable => DriveError::Unverifiable,
+        OverwriteRequired => DriveError::Scope,
+    })
+}
+
+fn run_flow(
     home: &Path,
     profile: &str,
-    client_json: &Path,
+    creds: &crate::auth::ClientCreds,
     opener: &mut dyn FnMut(&str),
     base_override: Option<&str>,
 ) -> Result<Token, AuthError> {
-    let text = std::fs::read_to_string(client_json).map_err(|_| AuthError::Usage)?;
-    let creds = crate::auth::ClientCreds::from_client_json(&text)?;
     let listener = TcpListener::bind("127.0.0.1:0").map_err(AuthError::from)?;
     let port = listener.local_addr().map_err(AuthError::from)?.port();
     let redirect_uri = format!("http://127.0.0.1:{port}/");
@@ -546,7 +668,7 @@ pub fn login(
     let token = crate::auth::exchange_code(
         &mut http,
         &token_url,
-        &creds,
+        creds,
         &code,
         &redirect_uri,
         &verifier,
@@ -555,6 +677,38 @@ pub fn login(
         .map_err(|_| AuthError::Io(io::ErrorKind::Other))?;
     store.save(&token)?;
     Ok(token)
+}
+
+/// Interactive login: import the client document, run the flow, and
+/// persist the client so later refreshes need no `--client-json`.
+/// The previous token is only replaced after a successful exchange.
+pub fn login(
+    home: &Path,
+    profile: &str,
+    client_json: &Path,
+    opener: &mut dyn FnMut(&str),
+    base_override: Option<&str>,
+) -> Result<Token, AuthError> {
+    let text = std::fs::read_to_string(client_json).map_err(|_| AuthError::Usage)?;
+    let creds = crate::auth::ClientCreds::from_client_json(&text)?;
+    let token = run_flow(home, profile, &creds, opener, base_override)?;
+    let mut config = crate::config::load_config(home, profile)
+        .map_err(|_| AuthError::Io(io::ErrorKind::Other))?;
+    config.client = Some(creds);
+    crate::config::save_config(home, profile, &config)
+        .map_err(|_| AuthError::Io(io::ErrorKind::Other))?;
+    Ok(token)
+}
+
+/// Re-consent with a previously persisted client (bare `gcsf login`).
+pub fn reauthorize(
+    home: &Path,
+    profile: &str,
+    creds: &crate::auth::ClientCreds,
+    opener: &mut dyn FnMut(&str),
+    base_override: Option<&str>,
+) -> Result<Token, AuthError> {
+    run_flow(home, profile, creds, opener, base_override)
 }
 
 /// `auth status`: report whether a usable token exists, without network

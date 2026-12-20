@@ -254,13 +254,20 @@ pub mod disk {
         }
 
         fn save(&self, token: &Token) -> io::Result<()> {
+            // Store an absolute epoch expiry, not a relative duration:
+            // decoding must not recompute it from the load time.
+            let expires_epoch = token.expires_at.map(|t| {
+                let remaining = t.saturating_duration_since(Instant::now());
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs() + remaining.as_secs())
+                    .unwrap_or(0)
+            });
             let bytes = serde_json::to_vec(&serde_json::json!({
                 "schema_version": 1,
                 "access": token.access,
                 "refresh": token.refresh,
-                "expires_in": token.expires_at.map(|t| {
-                    t.saturating_duration_since(Instant::now()).as_secs().max(1)
-                }),
+                "expires_at": expires_epoch,
                 "scope": token.scope,
                 "account": token.account,
             }))
@@ -334,15 +341,32 @@ pub mod disk {
             }
             _ => Err(invalid("malformed token field")),
         };
-        let expires_in = match v.get("expires_in") {
+        let expires_at = match v.get("expires_at") {
             Some(Value::Null) => None,
-            Some(Value::Number(n)) => Some(n.as_u64().ok_or_else(|| invalid("bad expiry"))?),
+            Some(Value::Number(n)) => {
+                let epoch = n.as_u64().ok_or_else(|| invalid("bad expiry"))?;
+                let now_epoch = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                // Re-anchor the absolute expiry onto the monotonic
+                // clock: past expiries stay in the past.
+                Some(if epoch > now_epoch {
+                    Instant::now() + Duration::from_secs(epoch - now_epoch)
+                } else {
+                    Instant::now()
+                })
+            }
+            // Legacy relative format: it was written as a duration
+            // from save time, so on load it cannot be trusted as
+            // fresh. Treat as expired and let the refresh grant run.
+            Some(_) | None if v.get("expires_in").is_some() => Some(Instant::now()),
             _ => return Err(invalid("bad expiry")),
         };
         Ok(Token {
             access: string("access").ok_or_else(|| invalid("missing access token"))?,
             refresh: optional("refresh")?,
-            expires_at: expires_in.map(|s| Instant::now() + Duration::from_secs(s)),
+            expires_at,
             scope: string("scope").ok_or_else(|| invalid("missing scope"))?,
             account: optional("account")?,
         })
@@ -514,6 +538,55 @@ pub fn wait_for_callback(
             Err(e) => return Err(AuthError::from(e)),
         }
     }
+}
+
+/// Refresh a stored token via the token endpoint. Sends the client
+/// secret whenever one is configured (Desktop clients may omit it, but
+/// confidential clients require it — sending it unconditionally when
+/// present is the only behavior that works for both).
+pub fn refresh_token(
+    transport: &mut impl crate::http::Exchange,
+    token_url: &str,
+    creds: &ClientCreds,
+    refresh: &str,
+) -> Result<Token, AuthError> {
+    let mut params: Vec<(&str, String)> = vec![
+        ("grant_type", "refresh_token".into()),
+        ("client_id", creds.client_id.clone()),
+        ("refresh_token", refresh.to_owned()),
+    ];
+    if let Some(secret) = &creds.client_secret {
+        params.push(("client_secret", secret.clone()));
+    }
+    let body = params
+        .iter()
+        .map(|(k, v)| format!("{k}={}", crate::http::encode_query(v)))
+        .collect::<Vec<_>>()
+        .join("&");
+    let reply = transport
+        .post_form(token_url, &body)
+        .map_err(|_| AuthError::RefreshFailed)?;
+    let parsed: Value =
+        serde_json::from_slice(&reply.body).map_err(|_| AuthError::RefreshFailed)?;
+    let access = parsed
+        .get("access_token")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .ok_or(AuthError::RefreshFailed)?;
+    Ok(Token {
+        access: access.to_owned(),
+        refresh: Some(refresh.to_owned()),
+        expires_at: parsed
+            .get("expires_in")
+            .and_then(Value::as_u64)
+            .map(|s| Instant::now() + Duration::from_secs(s)),
+        scope: parsed
+            .get("scope")
+            .and_then(Value::as_str)
+            .unwrap_or(SCOPE)
+            .to_owned(),
+        account: None,
+    })
 }
 
 pub fn exchange_code(

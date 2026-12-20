@@ -100,3 +100,27 @@ connection. OAuth uses authorization code with PKCE (S256) over a
 127.0.0.1 loopback callback; tokens are stored privately (0700/0600,
 atomic replacement) and refreshed without overwriting the previous
 token on failure.
+
+## Owner-operated authentication and first transfer
+
+One-time setup (Google Cloud Console, your personal project):
+
+1. Enable the Drive API; create an OAuth client ID of type **Desktop app**.
+2. Download the client JSON.
+
+Then, with the Rust binary built (`make rust-build`):
+
+```sh
+./target/release/gcsf login --client-json ~/Downloads/client_secret_*.json --profile personal
+./target/release/gcsf auth status --json --profile personal
+./target/release/gcsf mb drive://gcsf-smoke --json --profile personal
+./target/release/gcsf cp ./disposable.txt drive://gcsf-smoke/disposable.txt --json --profile personal
+./target/release/gcsf cp drive://gcsf-smoke/disposable.txt ./restored.txt --json --profile personal
+cmp ./disposable.txt ./restored.txt
+```
+
+The first `login` imports and persists the client under
+`~/.gcsf/profiles/personal/` (0600); later invocations refresh
+transparently, and bare `gcsf login` re-consents with the saved client.
+Trash the smoke folder afterwards (never permanent-delete outside a
+disposable test directory).

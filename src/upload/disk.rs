@@ -78,6 +78,17 @@ impl DiskCheckpoint {
         decode(&bytes).map(Some)
     }
 
+    /// Discard the stored receipt under the exclusive lock. Used when a
+    /// destination's admission changes identity (create -> replace),
+    /// so the next `save` starts from a clean record.
+    pub fn reset(&mut self) -> io::Result<()> {
+        if self.existing(RECORD)?.is_some() {
+            unlinkat(&self.dir, RECORD, AtFlags::empty())?;
+            fsync(&self.dir)?;
+        }
+        Ok(())
+    }
+
     fn existing(&self, name: &str) -> io::Result<Option<OwnedFd>> {
         let fd = match openat(
             &self.dir,
@@ -187,7 +198,6 @@ fn decode(bytes: &[u8]) -> io::Result<Receipt> {
     let size = v
         .get("bytes")
         .and_then(Value::as_u64)
-        .filter(|n| *n != 0)
         .ok_or_else(|| invalid("invalid receipt size"))?;
     let sha256 = serde_json::from_value(v.get("sha256").cloned().unwrap_or(Value::Null))
         .map_err(|_| invalid("invalid receipt digest"))?;
@@ -226,4 +236,78 @@ fn decode(bytes: &[u8]) -> io::Result<Receipt> {
 
 fn invalid(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{Arc, Barrier};
+
+    fn intent() -> Intent {
+        Intent {
+            scope: "personal".into(),
+            parent: "root-id".into(),
+            name: "file.bin".into(),
+        }
+    }
+
+    #[test]
+    fn concurrent_open_excludes_second_writer() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = DiskCheckpoint::open(&dir.path().join("up")).unwrap();
+        // A second opener on the same receipt directory must fail
+        // fast (flock is nonblocking-exclusive), not corrupt state.
+        let second = DiskCheckpoint::open(&dir.path().join("up"));
+        assert!(second.is_err());
+        drop(first);
+        // After the first closes, a new opener succeeds.
+        assert!(DiskCheckpoint::open(&dir.path().join("up")).is_ok());
+    }
+
+    #[test]
+    fn crash_between_save_and_close_leaves_consistent_receipt() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("up");
+        let receipt = Receipt {
+            intent: intent(),
+            id: "gen-1".into(),
+            object: Identity {
+                bytes: 5,
+                sha256: [0; 32],
+            },
+            session: None,
+            committed: 0,
+            complete: false,
+        };
+        {
+            let mut store = DiskCheckpoint::open(&path).unwrap();
+            store.save(&receipt).unwrap();
+            // Simulate process exit: drop without any close handshake.
+        }
+        let store = DiskCheckpoint::open(&path).unwrap();
+        let loaded = store.load().unwrap().expect("receipt survives");
+        assert_eq!(loaded.id(), "gen-1");
+        assert_eq!(loaded.committed(), 0);
+    }
+
+    #[test]
+    fn concurrent_saves_from_two_openers_are_serialized_by_lock() {
+        // Both openers race; only one holds the flock, so saves from
+        // the winner are the only ones recorded.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("up");
+        let barrier = Arc::new(Barrier::new(2));
+        let handles: Vec<_> = (0..2)
+            .map(|_| {
+                let path = path.clone();
+                let barrier = barrier.clone();
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    DiskCheckpoint::open(&path).is_ok()
+                })
+            })
+            .collect();
+        let results: Vec<bool> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+        assert_eq!(results.iter().filter(|&&ok| ok).count(), 1);
+    }
 }

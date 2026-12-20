@@ -342,19 +342,39 @@ fn handle(
                 .lock()
                 .unwrap()
                 .insert(session_id.clone(), Vec::new());
-            state.lock().unwrap().insert(
-                id.clone(),
-                Stored {
-                    id,
-                    name,
-                    parents,
-                    bytes: Vec::new(),
-                    trashed: false,
-                    folder: false,
-                },
-            );
+            // An existing ID means an update: keep the object (stable
+            // ID); otherwise create a placeholder.
+            if !state.lock().unwrap().contains_key(&id) {
+                state.lock().unwrap().insert(
+                    id.clone(),
+                    Stored {
+                        id,
+                        name,
+                        parents,
+                        bytes: Vec::new(),
+                        trashed: false,
+                        folder: false,
+                    },
+                );
+            }
             let loc = format!(
                 "http://{}/upload/drive/v3/files?uploadType=resumable&upload_id={session_id}",
+                req_host(req)
+            );
+            respond(stream, 200, "OK", &[("Location", &loc)], b"");
+        }
+        ("PATCH", _) if path.starts_with("/upload/drive/v3/files/") => {
+            // Resumable update initiation: PATCH files/{id}.
+            let id = path
+                .trim_start_matches("/upload/drive/v3/files/")
+                .to_owned();
+            let session_id = format!("up-{id}");
+            sessions
+                .lock()
+                .unwrap()
+                .insert(session_id.clone(), Vec::new());
+            let loc = format!(
+                "http://{}/upload/drive/v3/files/{id}?uploadType=resumable&upload_id={session_id}",
                 req_host(req)
             );
             respond(stream, 200, "OK", &[("Location", &loc)], b"");
@@ -496,7 +516,7 @@ fn bind_root(home: &std::path::Path, folder_id: &str) {
             name: "archives".to_owned(),
         }],
     };
-    config::save_config(home, &cfg).unwrap();
+    config::save_config(home, "personal", &cfg).unwrap();
 }
 
 #[test]
@@ -588,6 +608,122 @@ fn live_backend_upload_ls_stat_and_verified_download() {
     });
     assert!(again.is_err(), "second download must not clobber");
     assert_eq!(std::fs::read(&dest).unwrap(), data);
+}
+
+/// Identical upload is a no-op (same ID, no second create); a changed
+/// upload with --overwrite replaces under the same stable ID; without
+/// --overwrite it is rejected. Zero-byte uploads finalize.
+#[test]
+fn identical_is_noop_overwrite_keeps_stable_id_and_zero_byte_uploads() {
+    let server = server();
+    let home = tempfile::tempdir().unwrap();
+    seed_root(&server, "root-id");
+    bind_root(home.path(), "root-id");
+    seed_token(home.path());
+    let mut backend = Live::with_base(
+        "personal".into(),
+        home.path().to_path_buf(),
+        server.base.clone(),
+    );
+    let local = home.path().join("file.bin");
+    std::fs::write(&local, b"version-one").unwrap();
+    let upload = |backend: &mut Live, overwrite: bool| {
+        backend.execute(Request {
+            command: gcsf::Command::Upload(
+                local.clone(),
+                gcsf::uri::DriveUri::parse("drive://archives/file.bin").unwrap(),
+            ),
+            profile: Some("personal".into()),
+            dry_run: false,
+            overwrite,
+        })
+    };
+    let first = upload(&mut backend, false).unwrap();
+    let Success::Copy(first_file) = first else {
+        panic!("expected copy")
+    };
+    let first_id = first_file.id.clone();
+    // Identical re-upload: no-op, same ID, no extra object.
+    let second = upload(&mut backend, false).unwrap();
+    let Success::Copy(second_file) = second else {
+        panic!("expected copy")
+    };
+    assert_eq!(second_file.id, first_id);
+    assert_eq!(server.state.lock().unwrap().len(), 2);
+    // Changed without overwrite: rejected.
+    std::fs::write(&local, b"version-two-longer").unwrap();
+    assert!(upload(&mut backend, false).is_err());
+    // Overwrite: same stable ID, new bytes.
+    let replaced = upload(&mut backend, true).unwrap();
+    let Success::Copy(replaced_file) = replaced else {
+        panic!("expected copy")
+    };
+    assert_eq!(replaced_file.id, first_id);
+    assert_eq!(
+        server.state.lock().unwrap().get(&first_id).unwrap().bytes,
+        b"version-two-longer"
+    );
+    // Zero-byte upload.
+    std::fs::write(&local, b"").unwrap();
+    let zero = backend.execute(Request {
+        command: gcsf::Command::Upload(
+            local.clone(),
+            gcsf::uri::DriveUri::parse("drive://archives/empty.bin").unwrap(),
+        ),
+        profile: Some("personal".into()),
+        dry_run: false,
+        overwrite: false,
+    });
+    let Success::Copy(zero_file) = zero.unwrap() else {
+        panic!("expected copy")
+    };
+    assert_eq!(zero_file.bytes, Some(0));
+    server.stop();
+}
+
+/// Missing intermediate folders are created on upload.
+#[test]
+fn upload_creates_missing_intermediate_folders() {
+    let server = server();
+    let home = tempfile::tempdir().unwrap();
+    seed_root(&server, "root-id");
+    bind_root(home.path(), "root-id");
+    seed_token(home.path());
+    let mut backend = Live::with_base(
+        "personal".into(),
+        home.path().to_path_buf(),
+        server.base.clone(),
+    );
+    let local = home.path().join("deep.bin");
+    std::fs::write(&local, b"deep").unwrap();
+    let result = backend.execute(Request {
+        command: gcsf::Command::Upload(
+            local,
+            gcsf::uri::DriveUri::parse("drive://archives/a/b/deep.bin").unwrap(),
+        ),
+        profile: Some("personal".into()),
+        dry_run: false,
+        overwrite: false,
+    });
+    assert!(result.is_ok(), "{result:?}");
+    {
+        let state = server.state.lock().unwrap();
+        assert!(
+            state.values().any(|s| s.name == "a" && s.folder),
+            "intermediate folder a created"
+        );
+        assert!(
+            state.values().any(|s| s.name == "b" && s.folder),
+            "intermediate folder b created"
+        );
+        assert!(
+            state
+                .values()
+                .any(|s| s.name == "deep.bin" && s.bytes == b"deep"),
+            "file uploaded"
+        );
+    }
+    server.stop();
 }
 
 #[test]

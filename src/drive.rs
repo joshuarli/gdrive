@@ -87,6 +87,14 @@ impl Root {
         }
         Ok(Self { alias, id })
     }
+
+    pub fn alias(&self) -> &str {
+        &self.alias
+    }
+
+    pub fn id(&self) -> &str {
+        &self.id
+    }
 }
 
 pub struct Drive<T> {

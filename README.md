@@ -1,13 +1,15 @@
 # GCSF
 
-GCSF is becoming an agent-first Google Drive transfer CLI with high-level
-S3-style commands. Filesystem mounts are not part of the new product.
-See the [roadmap](docs/roadmap.md), [offline CLI contract](docs/cli-contract.md)
+GCSF is an agent-first Google Drive transfer CLI with high-level
+S3-style commands. Filesystem mounts are not part of the product.
+See the [roadmap](docs/roadmap.md), [CLI contract](docs/cli-contract.md)
 and [resumption notes](docs/continue-rust-transfer.md).
 
-`make rust-test` runs the new offline Rust tests; `make rust-build` builds the
-preview. Preview commands do not contact Drive, copy data or replace an
-installed legacy client.
+The Rust binary (`gcsf`) implements `login`, `auth status`, `mb`, `ls`,
+`stat`, and single-file `cp` in both directions against real Drive v3.
+`make rust-test` runs the offline + loopback test suite; `make rust-build`
+builds the binary. Login uses OAuth with PKCE over a loopback callback;
+tokens and client config live privately under `~/.gcsf/profiles/<name>/`.
 
 ## Historical macFUSE recovery reference
 

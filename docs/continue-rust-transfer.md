@@ -1,17 +1,18 @@
 # Continue the Rust Drive CLI
 
-Start in the draft branch from a clean checkout:
+Work on `master`. The live vertical slice is implemented and qualified
+against a real Drive account: `login`, `auth status`, `mb`, `ls`, `stat`,
+and single-file `cp` in both directions, with resumable uploads, digest
+admission, and atomic downloads.
 
 ```sh
-git fetch origin dot/gdrive-fuse-offline-groundwork
-git switch --detach FETCH_HEAD
 make rust-fmt rust-lint rust-test rust-build
 ```
 
-See the [roadmap](roadmap.md) and [offline CLI contract](cli-contract.md). The
-new Rust targets never run Swift. Do not replace your legacy client with this
-preview: production `cp`, `ls`, and `stat` still fail closed without a Drive
-adapter. No fault fixture or fallback mount is enabled in the shipped binary.
+See the [roadmap](roadmap.md) and [CLI contract](cli-contract.md). The
+Rust targets never run Swift or any filesystem mount. Legacy state is
+retained until the migration gates in the roadmap pass; do not delete
+credentials or pending writeback data.
 
 ## Old macFUSE recovery boundary
 

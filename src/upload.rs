@@ -45,6 +45,14 @@ impl Receipt {
     pub fn committed(&self) -> u64 {
         self.committed
     }
+
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    pub fn object(&self) -> Identity {
+        self.object
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -81,6 +89,18 @@ pub trait Provider {
     fn lookup(&mut self, intent: &Intent, id: &str) -> Result<Option<Verified>, Error>;
     /// Open a resumable create using the supplied pre-generated ID; no overwrite.
     fn begin(&mut self, intent: &Intent, id: &str, object: Identity) -> Result<String, Error>;
+    /// Open a resumable update session for an existing object ID.
+    /// The default is unsupported; providers that support stable-ID
+    /// replacement override it.
+    fn begin_update(
+        &mut self,
+        intent: &Intent,
+        id: &str,
+        object: Identity,
+    ) -> Result<String, Error> {
+        let _ = (intent, id, object);
+        Err(Error::InvalidIntent)
+    }
     fn probe(&mut self, session: &str, total: u64) -> Result<Ack, Error>;
     /// A borrowed chunk so a provider need not allocate or buffer the whole file.
     fn send(&mut self, session: &str, start: u64, total: u64, bytes: &[u8]) -> Result<Ack, Error>;
@@ -104,9 +124,6 @@ pub fn prepare(
         return Err(Error::InvalidIntent);
     }
     let object = identity(source)?;
-    if object.bytes == 0 {
-        return Err(Error::EmptyUnsupported);
-    }
     let id = provider.generate_id(&intent)?;
     if !valid_id(&id) {
         return Err(Error::InvalidReply);
@@ -121,6 +138,119 @@ pub fn prepare(
     };
     store.save(&receipt).map_err(|_| Error::Checkpoint)?;
     Ok(receipt)
+}
+
+/// Prepare a stable-ID replacement: hash the source, then record a
+/// receipt pinned to the existing object ID. No media is written yet.
+pub fn prepare_update(
+    store: &mut impl Checkpoint,
+    intent: Intent,
+    id: String,
+    source: &mut (impl Read + Seek),
+) -> Result<Receipt, Error> {
+    if !valid_intent(&intent) || !valid_id(&id) {
+        return Err(Error::InvalidIntent);
+    }
+    let object = identity(source)?;
+    let receipt = Receipt {
+        intent,
+        id,
+        object,
+        session: None,
+        committed: 0,
+        complete: false,
+    };
+    store.save(&receipt).map_err(|_| Error::Checkpoint)?;
+    Ok(receipt)
+}
+
+/// Resume a stable-ID replacement: identical to `resume`, except the
+/// session is opened with `begin_update` against the existing ID.
+/// After the final chunk, `reconcile` verifies the object's new
+/// identity; a pre-existing checkpoint with the same intent resumes.
+pub fn resume_update(
+    provider: &mut impl Provider,
+    store: &mut impl Checkpoint,
+    receipt: &mut Receipt,
+    expected: &Intent,
+    source: &mut (impl Read + Seek),
+) -> Result<Verified, Error> {
+    if &receipt.intent != expected {
+        return Err(Error::InvalidIntent);
+    }
+    if identity(source)? != receipt.object {
+        return Err(Error::ChangedSource);
+    }
+    if receipt.complete {
+        return Err(Error::Unverified);
+    }
+    // No pre-send reconcile: the old content exists under this ID and
+    // differs by definition. Reconcile only after media is sent.
+    if let Some(session) = receipt.session.as_deref() {
+        match provider.probe(session, receipt.object.bytes)? {
+            Ack::Complete => return reconcile(provider, store, receipt)?.ok_or(Error::Unverified),
+            Ack::Pending(position) => {
+                if position < receipt.committed || position > receipt.object.bytes {
+                    return Err(Error::InvalidReply);
+                }
+                advance(store, receipt, position)?;
+            }
+            Ack::Expired => {
+                // Drop the stale session and re-begin as an update.
+                // Never reconcile here: the pre-existing object
+                // differs from the receipt by definition.
+                let mut next = receipt.clone();
+                next.session = None;
+                next.committed = 0;
+                save(store, receipt, next)?;
+            }
+        }
+    }
+    if receipt.session.is_none() {
+        let mut next = receipt.clone();
+        let session = provider.begin_update(&receipt.intent, &receipt.id, receipt.object)?;
+        if session.is_empty() {
+            return Err(Error::InvalidReply);
+        }
+        next.session = Some(session);
+
+        save(store, receipt, next)?;
+    }
+    if receipt.object.bytes == 0 {
+        let session = receipt.session.as_deref().ok_or(Error::InvalidReply)?;
+        match provider.probe(session, 0)? {
+            Ack::Complete => return reconcile(provider, store, receipt)?.ok_or(Error::Unverified),
+            Ack::Pending(_) | Ack::Expired => return Err(Error::Retryable),
+        }
+    }
+    let mut buffer = vec![0; CHUNK];
+    while receipt.committed < receipt.object.bytes {
+        let start = receipt.committed;
+        let count = (receipt.object.bytes - start).min(CHUNK as u64) as usize;
+        source.seek(SeekFrom::Start(start)).map_err(|_| Error::Io)?;
+        source.read_exact(&mut buffer[..count]).map_err(|e| {
+            if e.kind() == io::ErrorKind::UnexpectedEof {
+                Error::ChangedSource
+            } else {
+                Error::Io
+            }
+        })?;
+        let session = receipt.session.as_deref().ok_or(Error::InvalidReply)?;
+        match provider.send(session, start, receipt.object.bytes, &buffer[..count])? {
+            Ack::Pending(end) => {
+                if end < start || end > start + count as u64 {
+                    return Err(Error::InvalidReply);
+                }
+                if end == start {
+                    return Err(Error::Retryable);
+                }
+                advance(store, receipt, end)?;
+            }
+            Ack::Complete => return reconcile(provider, store, receipt)?.ok_or(Error::Unverified),
+            Ack::Expired => return Err(Error::Retryable),
+        }
+    }
+    Err(Error::Unverified)
 }
 
 /// Continue from the actual provider's offset. A success requires the remote
@@ -174,6 +304,14 @@ pub fn resume(
         }
         next.session = Some(session);
         save(store, receipt, next)?;
+    }
+    // A zero-byte object finalizes on the first status query.
+    if receipt.object.bytes == 0 {
+        let session = receipt.session.as_deref().ok_or(Error::InvalidReply)?;
+        match provider.probe(session, 0)? {
+            Ack::Complete => return reconcile(provider, store, receipt)?.ok_or(Error::Unverified),
+            Ack::Pending(_) | Ack::Expired => return Err(Error::Retryable),
+        }
     }
 
     let mut buffer = vec![0; CHUNK];
@@ -244,7 +382,9 @@ fn save(store: &mut impl Checkpoint, receipt: &mut Receipt, next: Receipt) -> Re
     Ok(())
 }
 
-fn identity(source: &mut (impl Read + Seek)) -> Result<Identity, Error> {
+/// Hash the source once for admission decisions; callers that need the
+/// digest without starting a transfer use this instead of hashing twice.
+pub fn identity(source: &mut (impl Read + Seek)) -> Result<Identity, Error> {
     source.seek(SeekFrom::Start(0)).map_err(|_| Error::Io)?;
     let mut buffer = [0; 64 * 1024];
     let mut hash = Sha256::new();

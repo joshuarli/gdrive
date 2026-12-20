@@ -35,12 +35,17 @@ impl Config {
     }
 }
 
-pub fn config_path(home: &Path) -> PathBuf {
-    home.join(".gcsf").join("config.json")
+/// Configuration lives under the profile, never globally: each profile
+/// (account) owns its client document and root bindings.
+pub fn config_path(home: &Path, profile: &str) -> PathBuf {
+    home.join(".gcsf")
+        .join("profiles")
+        .join(profile)
+        .join("config.json")
 }
 
-pub fn load_config(home: &Path) -> io::Result<Config> {
-    let path = config_path(home);
+pub fn load_config(home: &Path, profile: &str) -> io::Result<Config> {
+    let path = config_path(home, profile);
     let Ok(bytes) = fs::read(&path) else {
         return Ok(Config::empty());
     };
@@ -96,8 +101,11 @@ pub fn load_config(home: &Path) -> io::Result<Config> {
     Ok(Config { client, roots })
 }
 
-pub fn save_config(home: &Path, config: &Config) -> io::Result<()> {
-    let dir = home.join(".gcsf");
+pub fn save_config(home: &Path, profile: &str, config: &Config) -> io::Result<()> {
+    let dir = config_path(home, profile)
+        .parent()
+        .expect("config has a parent")
+        .to_path_buf();
     fs::create_dir_all(&dir)?;
     #[cfg(unix)]
     {
@@ -120,7 +128,7 @@ pub fn save_config(home: &Path, config: &Config) -> io::Result<()> {
     });
     let bytes = serde_json::to_vec_pretty(&value)
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "cannot encode config"))?;
-    let path = config_path(home);
+    let path = config_path(home, profile);
     let tmp = path.with_extension("json.tmp");
     {
         let mut file = fs::File::create(&tmp)?;
