@@ -5,7 +5,7 @@ INSTALL ?= $(PREFIX)/bin
 REVISION ?= $(shell git rev-parse --verify HEAD 2>/dev/null)
 CARGO_TARGET_DIR ?= $(CURDIR)/target
 CARGO_ARGS = --locked $(if $(TARGET),--target $(TARGET))
-BINARY = $(CARGO_TARGET_DIR)/$(if $(TARGET),$(TARGET)/)release/gdrive
+BINARY = $(CARGO_TARGET_DIR)/$(if $(TARGET),$(TARGET)/)dist/gdrive
 
 export CARGO_TARGET_DIR
 export GDRIVE_REVISION = $(REVISION)
@@ -23,7 +23,7 @@ lint:
 	cargo clippy $(CARGO_ARGS) --all-targets -- -D warnings
 
 release:
-	$(CARGO) build $(CARGO_ARGS) --release
+	$(CARGO) build $(CARGO_ARGS) --profile dist
 
 install: release
 	mkdir -p "$(INSTALL)"
