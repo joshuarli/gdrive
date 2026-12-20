@@ -62,16 +62,8 @@ pub struct Http {
     token: Option<Box<dyn TokenSource + Send>>,
 }
 
-impl Clone for Http {
-    fn clone(&self) -> Self {
-        Self {
-            client: self.client.clone(),
-            base: self.base.clone(),
-            timeouts: self.timeouts,
-            token: None,
-        }
-    }
-}
+// Deliberately not `Clone`: the attached `TokenSource` is not
+// cloneable, and a clone must never silently lose authentication.
 
 impl Http {
     pub fn new() -> io::Result<Self> {
