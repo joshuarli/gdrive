@@ -122,6 +122,12 @@ impl Store {
         if !migrate::pending(&self.legacy)? {
             return Ok(None);
         }
+        self.prepare()
+    }
+
+    /// Prove that a profile can be stored, creating its directory, and return
+    /// the current one.
+    pub fn prepare(&self) -> io::Result<Option<Profile>> {
         let dir = PrivateDir::create(&self.dir)?;
         let _lock = dir.lock(LOCK)?;
         self.current(&dir)

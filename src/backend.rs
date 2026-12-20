@@ -139,6 +139,7 @@ impl Live {
             }
         };
         self.check_client(&client)?;
+        store.prepare().map_err(profile_failure)?;
         let (token, account) = self.consent(&client, open).map_err(auth_failure)?;
         store
             .update(|current| {

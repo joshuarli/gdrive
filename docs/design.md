@@ -26,9 +26,9 @@ Resumable uploads live in `$XDG_STATE_HOME/gdrive/profiles/NAME/uploads/`, one l
 per destination, removed once the upload is verified. They contain upload session URLs, which
 grant write access, so they are private like the profile.
 
-Both trees are created with modes 0700 and 0600. gdrive refuses to read them if another user
-could have written them. The file modes are the only protection, which is what lets unattended
-Linux hosts work without a keyring.
+Both trees are created with modes 0700 and 0600, plus any setgid bit a directory inherits. gdrive
+refuses to read them if another user could have written them. The file modes are the only
+protection, which is what lets unattended Linux hosts work without a keyring.
 
 The first command that finds no profile imports one from `~/.gcsf/profiles/NAME`, the layout
 used before the project was renamed, including unfinished uploads. It validates and reads back

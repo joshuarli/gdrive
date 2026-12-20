@@ -68,6 +68,18 @@ fn sign_in_binds_the_profile_to_one_account() {
 }
 
 #[test]
+fn sign_in_asks_nobody_when_the_profile_cannot_be_saved() {
+    use std::os::unix::fs::PermissionsExt;
+    let host = Host::signed_out();
+    let dir = host.path(".config/gdrive/profiles/work");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let result = Live::with_loopback(host.paths(), "work".into(), host.port)
+        .sign_in(Some(CLIENT_JSON), &mut |_| panic!("the browser must not open"));
+    assert!(matches!(result, Err(Failure::Local(_))));
+}
+
+#[test]
 fn the_environment_selects_a_profile_and_the_option_overrides_it() {
     let host = Host::new();
     host.save_profile("work", &profile());
