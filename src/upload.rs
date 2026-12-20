@@ -4,6 +4,9 @@
 use sha2::{Digest, Sha256};
 use std::io::{self, Read, Seek, SeekFrom};
 
+#[cfg(unix)]
+pub mod disk;
+
 pub const CHUNK: usize = 256 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -90,15 +93,7 @@ pub fn prepare(
     intent: Intent,
     source: &mut (impl Read + Seek),
 ) -> Result<Receipt, Error> {
-    if intent.scope.is_empty()
-        || intent.parent.is_empty()
-        || intent.name.is_empty()
-        || matches!(intent.name.as_str(), "." | "..")
-        || intent
-            .name
-            .chars()
-            .any(|c| c.is_control() || matches!(c, '/' | '\\'))
-    {
+    if !valid_intent(&intent) {
         return Err(Error::InvalidIntent);
     }
     let object = identity(source)?;
@@ -106,11 +101,7 @@ pub fn prepare(
         return Err(Error::EmptyUnsupported);
     }
     let id = provider.generate_id(&intent)?;
-    if id.is_empty()
-        || !id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
-    {
+    if !valid_id(&id) {
         return Err(Error::InvalidReply);
     }
     let receipt = Receipt {
@@ -263,4 +254,24 @@ fn identity(source: &mut (impl Read + Seek)) -> Result<Identity, Error> {
         bytes,
         sha256: hash.finalize().into(),
     })
+}
+
+fn valid_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 256
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
+
+fn valid_intent(intent: &Intent) -> bool {
+    !intent.scope.is_empty()
+        && !intent.scope.chars().any(char::is_control)
+        && valid_id(&intent.parent)
+        && !intent.name.is_empty()
+        && !matches!(intent.name.as_str(), "." | "..")
+        && !intent
+            .name
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '/' | '\\'))
 }

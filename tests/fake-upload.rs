@@ -354,3 +354,262 @@ fn impossible_ack_or_mismatched_final_digest_never_reports_success() {
         );
     }
 }
+
+#[cfg(unix)]
+mod disk {
+    use super::*;
+    use gcsf::upload::disk::DiskCheckpoint;
+    use std::fs::{self, OpenOptions};
+    use std::io::Write;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt, symlink};
+    use std::path::Path;
+    use std::process::Command;
+
+    const CHILD_DIR: &str = "GCSF_TEST_CHILD_RECEIPT_DIR";
+
+    #[test]
+    fn disk_upload_child() {
+        let Some(path) = std::env::var_os(CHILD_DIR) else {
+            return;
+        };
+        let mut store = DiskCheckpoint::open(Path::new(&path)).unwrap();
+        let mut provider = Fake {
+            drop_at: Some(CHUNK as u64),
+            ..Fake::default()
+        };
+        let mut local = Cursor::new(snapshot());
+        let intent = intent();
+        let mut receipt = prepare(&mut provider, &mut store, intent.clone(), &mut local).unwrap();
+        assert_eq!(
+            resume(&mut provider, &mut store, &mut receipt, &intent, &mut local),
+            Err(Error::Retryable)
+        );
+        assert_eq!(receipt.committed(), CHUNK as u64);
+        // Exit without Rust destructors to exercise the real on-disk checkpoint
+        // and filesystem lock after the writer disappears.
+        std::process::exit(79);
+    }
+
+    #[test]
+    fn private_disk_checkpoint_survives_writer_exit_and_restarts_other_process() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("state");
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "disk::disk_upload_child"])
+            .env(CHILD_DIR, &state)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(79), "{output:?}");
+
+        let record = state.join("upload-receipt.json");
+        assert_eq!(
+            fs::metadata(&state).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        assert_eq!(
+            fs::metadata(&record).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+
+        let mut store = DiskCheckpoint::open(&state).unwrap();
+        assert!(
+            DiskCheckpoint::open(&state).is_err(),
+            "second writer opened while lock held"
+        );
+        let mut receipt = store.load().unwrap().unwrap();
+        assert_eq!(receipt.committed(), CHUNK as u64);
+
+        // Independently seed the fake server as if it durably accepted both
+        // complete chunks while the child observed only the first ACK.
+        let bytes = snapshot();
+        let intent = intent();
+        let mut provider = Fake {
+            begins: 1,
+            pending: bytes[..2 * CHUNK].to_vec(),
+            upload: Some(Verified {
+                id: "reserved-id".into(),
+                intent: intent.clone(),
+                object: Identity {
+                    bytes: bytes.len() as u64,
+                    sha256: Sha256::digest(&bytes).into(),
+                },
+            }),
+            ..Fake::default()
+        };
+        OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(state.join(".upload-receipt.next"))
+            .unwrap()
+            .write_all(b"unpublished")
+            .unwrap();
+        let mut local = Cursor::new(bytes.clone());
+        assert!(resume(&mut provider, &mut store, &mut receipt, &intent, &mut local).is_ok());
+        assert_eq!(provider.committed_starts, vec![(2 * CHUNK) as u64]);
+        assert_eq!(provider.archives.unwrap().1, bytes);
+        assert!(!state.join(".upload-receipt.next").exists());
+        drop(store);
+        assert_eq!(
+            DiskCheckpoint::open(&state)
+                .unwrap()
+                .load()
+                .unwrap()
+                .unwrap()
+                .committed(),
+            bytes.len() as u64
+        );
+    }
+
+    #[test]
+    fn rejects_symlinks_insecure_permissions_and_corrupt_committed_receipt() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("state");
+        let store = DiskCheckpoint::open(&state).unwrap();
+        let link_dir = dir.path().join("link");
+        symlink(&state, &link_dir).unwrap();
+        assert!(DiskCheckpoint::open(&link_dir.join("")).is_err());
+        let foreign = dir.path().join("outside");
+        fs::write(&foreign, b"outside sentinel").unwrap();
+        let record = state.join("upload-receipt.json");
+        symlink(&foreign, &record).unwrap();
+        assert!(store.load().is_err());
+        fs::remove_file(&record).unwrap();
+        OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&record)
+            .unwrap()
+            .write_all(b"{ damaged")
+            .unwrap();
+        assert_eq!(
+            store.load().err().unwrap().kind(),
+            io::ErrorKind::InvalidData
+        );
+        fs::set_permissions(&record, fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(
+            store.load().err().unwrap().kind(),
+            io::ErrorKind::PermissionDenied
+        );
+        assert_eq!(fs::read(&foreign).unwrap(), b"outside sentinel");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn cli_dispatch_lists_stats_and_publishes_only_verified_fake_media() {
+    use gcsf::Command;
+    use gcsf::cli::{Backend, Failure, Request, Success, run};
+    use serde_json::Value;
+    use std::ffi::OsString;
+    use std::fs;
+
+    struct Offline {
+        drive: Drive<Fake>,
+        root: Root,
+    }
+    impl Backend for Offline {
+        fn execute(&mut self, request: Request) -> Result<Success, Failure> {
+            assert_eq!(request.profile.as_deref(), Some("personal"));
+            if request.dry_run || request.overwrite {
+                return Err(Failure::Drive(gcsf::drive::Error::Rejected));
+            }
+            let map = Failure::Drive;
+            match request.command {
+                Command::List(uri) => self
+                    .drive
+                    .list(&self.root, &uri)
+                    .map(Success::List)
+                    .map_err(map),
+                Command::Stat(uri) => self
+                    .drive
+                    .stat(&self.root, &uri)
+                    .map(Success::Stat)
+                    .map_err(map),
+                Command::Download(uri, target) => {
+                    let local_io = |_| Failure::Drive(gcsf::drive::Error::Io);
+                    let parent = target.parent().unwrap();
+                    let mut stage = tempfile::NamedTempFile::new_in(parent).map_err(local_io)?;
+                    let file = self
+                        .drive
+                        .download(&self.root, &uri, &mut stage)
+                        .map_err(map)?;
+                    stage.as_file().sync_all().map_err(local_io)?;
+                    stage.persist_noclobber(target).map_err(|error| {
+                        if error.error.kind() == io::ErrorKind::AlreadyExists {
+                            Failure::Drive(gcsf::drive::Error::Scope)
+                        } else {
+                            Failure::Drive(gcsf::drive::Error::Io)
+                        }
+                    })?;
+                    Ok(Success::Copy(file))
+                }
+                Command::Upload(..) => Err(Failure::Unavailable),
+            }
+        }
+    }
+
+    fn invoke(backend: &mut Offline, args: &[&str], expected: u8) -> Value {
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let code = run(
+            args.iter().map(OsString::from),
+            &mut out,
+            &mut err,
+            false,
+            backend,
+        )
+        .unwrap();
+        assert_eq!(
+            code,
+            expected,
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out)
+        );
+        assert!(err.is_empty());
+        serde_json::from_slice(&out).unwrap()
+    }
+
+    let data = snapshot();
+    let mut provider = Fake::default();
+    let mut store = Memory::default();
+    let mut source = Cursor::new(data.clone());
+    let intent = intent();
+    let mut receipt = prepare(&mut provider, &mut store, intent.clone(), &mut source).unwrap();
+    let verified = resume(
+        &mut provider,
+        &mut store,
+        &mut receipt,
+        &intent,
+        &mut source,
+    )
+    .unwrap();
+
+    let root = Root::new("archives".into(), "root-id".into()).unwrap();
+    let uri = "drive://archives/snapshot.bin";
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("restored.bin");
+
+    let mut backend = Offline {
+        drive: Drive::new(provider),
+        root,
+    };
+    assert_eq!(
+        invoke(
+            &mut backend,
+            &["ls", "drive://archives/", "--profile", "personal"],
+            0
+        )["result"][0]["id"],
+        verified.id
+    );
+    assert_eq!(
+        invoke(&mut backend, &["stat", uri, "--profile", "personal"], 0)["result"]["bytes"],
+        data.len()
+    );
+    let download = ["cp", uri, target.to_str().unwrap(), "--profile", "personal"];
+    assert_eq!(invoke(&mut backend, &download, 0)["outcome"], "verified");
+    assert_eq!(fs::read(&target).unwrap(), data);
+    assert_eq!(invoke(&mut backend, &download, 6)["outcome"], "failed");
+    assert_eq!(fs::read(&target).unwrap(), data);
+}

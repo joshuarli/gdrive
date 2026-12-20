@@ -65,8 +65,18 @@ receipt, resumes once with the same ID, and independently restores the original
 bytes through the read adapter. It also tests expired sessions, bad offsets,
 changed scope or source, failed receipt saves, and a mismatched provider digest.
 
-This is a fixture roundtrip for a nonempty immutable archive, not a live or
-disk-durable result. Empty uploads fail explicitly, upload acknowledgments are
-typed by the injected provider, and the receipt store in tests is in memory.
-No OAuth, production HTTP transport, filesystem publication, overwrite or
-batch sync is implemented. CLI operations that need a backend still fail closed.
+The Unix receipt store uses a 0700 owner directory, 0600 owner files, no-follow
+opens, an exclusive lock, file sync, atomic replacement, and directory sync.
+A separate fixture child exits without unwinding after the fake server accepts
+more than it acknowledged locally. The resumed invocation reopens the real disk
+receipt and continues from the provider offset. This is process-exit recovery
+on the tested filesystems, not a power-loss or any filesystem guarantee.
+Use only a user-controlled local parent with no ACL delegating access.
+
+The same public CLI parser and dispatcher is exercised with a test-only
+provider and real local staging: list and stat report the uploaded fixture,
+reverse cp verifies it before publication, and a second cp preserves the
+existing target. The release binary has no test-provider switch and continues
+to fail closed until a production backend is wired. Empty upload,
+OAuth, real HTTP transport, production filesystem publication, overwrite and
+batch sync are not implemented or qualified.

@@ -59,9 +59,10 @@ Agent contract:
 The [CLI contract](cli-contract.md) and [restart/recovery notes](continue-rust-transfer.md)
 cover the implemented offline subset. Syntax/receipt tests run through the new
 binary. A nonempty resumable write/read roundtrip, complete paginated listing,
-and verification failure cases pass against an injected provider and in-memory
-receipt store. Live transport/login, disk receipts and atomic local publication
-are not yet implemented. Keep legacy state and defaults until migration and
+and verification failure cases pass against an injected provider. A private
+disk receipt survives a writer process exit, and test-only CLI injection
+exercises verified no-clobber output. Live transport/login and production
+atomic local publication are not yet wired. Keep legacy state and defaults until migration and
 recovery gates pass. Do not restart an archive crawl on the preview.
 
 

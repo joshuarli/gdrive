@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+pub mod cli;
 pub mod copy;
 pub mod drive;
 pub mod upload;

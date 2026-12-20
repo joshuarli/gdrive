@@ -1,8 +1,7 @@
-TMPDIR := /Users/josh/d/gcsf/.work/tmp
+legacy_tmpdir = $(if $(filter command line,$(origin TMPDIR)),$(TMPDIR),/Users/josh/d/gcsf/.work/tmp)
+legacy_env = env TMPDIR="$(legacy_tmpdir)"
 INSTALL ?= /Users/josh/d/gcsf/.work/tmp/f1-install
 SIGN_IDENTITY ?= GCSF Local Signing
-legacy_targets := all build release doctor test sign install test-mounted test-live clean
-$(legacy_targets): export TMPDIR := $(TMPDIR)
 
 .DEFAULT_GOAL := all
 include dev/Makefile.rust
@@ -12,35 +11,35 @@ include dev/Makefile.rust
 all: build
 
 build:
-	mkdir -p "$(TMPDIR)"
-	swift build
+	mkdir -p "$(legacy_tmpdir)"
+	$(legacy_env) swift build
 
 release:
-	mkdir -p "$(TMPDIR)"
-	swift build -c release
+	mkdir -p "$(legacy_tmpdir)"
+	$(legacy_env) swift build -c release
 
 doctor:
-	mkdir -p "$(TMPDIR)"
-	bash doctor/doctor.sh
+	mkdir -p "$(legacy_tmpdir)"
+	$(legacy_env) bash doctor/doctor.sh
 
 test:
-	swift test
+	$(legacy_env) swift test
 
 sign: build
-	codesign --force --sign "$(SIGN_IDENTITY)" --identifier com.joshuarli.gcsf.cli .build/debug/gcsf
+	$(legacy_env) codesign --force --sign "$(SIGN_IDENTITY)" --identifier com.joshuarli.gcsf.cli .build/debug/gcsf
 
 install: release
 	mkdir -p "$(INSTALL)"
 	cp "$(CURDIR)/.build/release/gcsf" "$(INSTALL)/gcsf"
-	codesign --force --sign "$(SIGN_IDENTITY)" --identifier com.joshuarli.gcsf.cli "$(INSTALL)/gcsf"
+	$(legacy_env) codesign --force --sign "$(SIGN_IDENTITY)" --identifier com.joshuarli.gcsf.cli "$(INSTALL)/gcsf"
 	@printf 'installed %s\n' "$(INSTALL)/gcsf"
 
 test-mounted:
-	tests/fuse/test_mounted.sh all
+	$(legacy_env) tests/fuse/test_mounted.sh all
 
 test-live: sign
 	@test -n "$(SESSION)" -a -n "$(MOUNTPOINT)" || { echo "usage: make test-live SESSION=default MOUNTPOINT=\$$HOME/Volumes/gcsf-default" >&2; exit 2; }
-	tests/fuse/test_live.sh "$(SESSION)" "$(MOUNTPOINT)"
+	$(legacy_env) tests/fuse/test_live.sh "$(SESSION)" "$(MOUNTPOINT)"
 
 clean:
 	rm -rf "$(CURDIR)/.build"
