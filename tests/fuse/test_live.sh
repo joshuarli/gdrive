@@ -97,7 +97,7 @@ expected='gcsf live round trip'
 "$gcsf" sync
 "$gcsf" status | grep -q '^state: clean$'
 touch -t 202601010101.01 "$directory/note.txt"
-[[ $(stat -f '%Sm' -t '%Y-%m-%d %H:%M:%S' "$directory/note.txt") == '2026-01-01 01:01:01' ]]
+[[ $(python3 -c "import os,datetime,sys; print(datetime.datetime.fromtimestamp(os.stat(sys.argv[1]).st_mtime).strftime('%Y-%m-%d %H:%M:%S'))" "$directory/note.txt") == '2026-01-01 01:01:01' ]]
 printf 'replacement' > "$directory/victim.txt"
 mv "$directory/note.txt" "$directory/victim.txt"
 [[ $(cat "$directory/victim.txt") == "$expected" ]]
@@ -108,13 +108,13 @@ prepare_fresh
 start "$fresh_home"
 ls "$mountpoint" >/dev/null
 [[ $(cat "$directory/victim.txt") == "$expected" ]]
-[[ $(stat -f '%Sm' -t '%Y-%m-%d %H:%M:%S' "$directory/victim.txt") == '2026-01-01 01:01:01' ]]
+[[ $(python3 -c "import os,datetime,sys; print(datetime.datetime.fromtimestamp(os.stat(sys.argv[1]).st_mtime).strftime('%Y-%m-%d %H:%M:%S'))" "$directory/victim.txt") == '2026-01-01 01:01:01' ]]
 stop
 rm -rf "$fresh_home"
 
 start
 [[ $(cat "$directory/victim.txt") == "$expected" ]]
-[[ $(stat -f '%Sm' -t '%Y-%m-%d %H:%M:%S' "$directory/victim.txt") == '2026-01-01 01:01:01' ]]
+[[ $(python3 -c "import os,datetime,sys; print(datetime.datetime.fromtimestamp(os.stat(sys.argv[1]).st_mtime).strftime('%Y-%m-%d %H:%M:%S'))" "$directory/victim.txt") == '2026-01-01 01:01:01' ]]
 printf 'second write' > "$directory/added.txt"
 [[ $(cat "$directory/added.txt") == 'second write' ]]
 stop_forced
