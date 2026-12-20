@@ -181,6 +181,8 @@ mod tests {
         PrivateDir::create(&path).unwrap();
         for (mode, private) in [(0o2700, true), (0o2750, false), (0o1700, false)] {
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+            let set = std::fs::metadata(&path).unwrap().permissions().mode();
+            assert_eq!(set & 0o7777, mode);
             assert_eq!(PrivateDir::open(&path).is_ok(), private, "{mode:o}");
         }
     }

@@ -125,8 +125,8 @@ impl Store {
         self.prepare()
     }
 
-    /// Prove that a profile can be stored, creating its directory, and return
-    /// the current one.
+    /// Create the profile directory, check that it is private and lockable,
+    /// and return the current profile.
     pub fn prepare(&self) -> io::Result<Option<Profile>> {
         let dir = PrivateDir::create(&self.dir)?;
         let _lock = dir.lock(LOCK)?;
