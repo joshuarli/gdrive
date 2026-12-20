@@ -144,19 +144,20 @@ impl TokenSource for Refresher {
         let Some(refresh) = token.refresh.clone() else {
             return Ok(token.access.clone());
         };
+        if self.creds.client_id.is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "no stored OAuth client; run `gcsf login --client-json <path>`",
+            ));
+        }
         let refreshed = crate::auth::refresh_token(
             &mut self.refresh_http,
             &self.token_url,
             &self.creds,
             &refresh,
+            token.account.clone(),
         )
         .map_err(|_| io::Error::other("token refresh failed"))?;
-        // Keep the previous account identity; the refresh grant does
-        // not return an id_token.
-        let refreshed = Token {
-            account: token.account,
-            ..refreshed
-        };
         self.store.save(&refreshed)?;
         Ok(refreshed.access.clone())
     }
@@ -720,9 +721,12 @@ impl Live {
         };
         let verified = match admission {
             crate::copy::Admission::SkipIdentical => {
-                return Ok(Success::Copy(
-                    existing.expect("skip requires an existing file"),
-                ));
+                // `admit` returns SkipIdentical only with an existing
+                // file; treat a violation as a conflict, not a panic.
+                let Some(existing) = existing else {
+                    return Err(Failure::Drive(DriveError::Rejected));
+                };
+                return Ok(Success::Copy(existing));
             }
             crate::copy::Admission::Create => {
                 // A stored checkpoint for this destination resumes
@@ -752,7 +756,10 @@ impl Live {
                 }
             }
             crate::copy::Admission::Replace => {
-                let existing_id = existing.expect("replace requires an existing file").id;
+                let Some(existing) = existing else {
+                    return Err(Failure::Drive(DriveError::Rejected));
+                };
+                let existing_id = existing.id;
                 // Resume an in-flight replacement only when the
                 // checkpoint pins this destination to the same
                 // object; a stale checkpoint from a previous create

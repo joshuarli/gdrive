@@ -150,15 +150,22 @@ pub struct MemoryTokenStore {
 
 impl TokenStore for MemoryTokenStore {
     fn load(&self) -> io::Result<Option<Token>> {
-        Ok(self.token.lock().unwrap().clone())
+        self.token
+            .lock()
+            .map(|guard| guard.clone())
+            .map_err(|_| io::Error::other("token store lock poisoned"))
     }
     fn save(&self, token: &Token) -> io::Result<()> {
-        *self.token.lock().unwrap() = Some(token.clone());
-        Ok(())
+        self.token
+            .lock()
+            .map(|mut guard| *guard = Some(token.clone()))
+            .map_err(|_| io::Error::other("token store lock poisoned"))
     }
     fn clear(&self) -> io::Result<()> {
-        *self.token.lock().unwrap() = None;
-        Ok(())
+        self.token
+            .lock()
+            .map(|mut guard| *guard = None)
+            .map_err(|_| io::Error::other("token store lock poisoned"))
     }
 }
 
@@ -511,6 +518,7 @@ pub fn refresh_token(
     token_url: &str,
     creds: &ClientCreds,
     refresh: &str,
+    previous_account: Option<String>,
 ) -> Result<Token, AuthError> {
     let mut params: Vec<(&str, String)> = vec![
         ("grant_type", "refresh_token".into()),
@@ -530,7 +538,13 @@ pub fn refresh_token(
         .map_err(|_| AuthError::RefreshFailed)?;
     let parsed: Value =
         serde_json::from_slice(&reply.body).map_err(|_| AuthError::RefreshFailed)?;
-    parse_token_response(&parsed, Some(refresh.to_owned()))
+    let mut token = parse_token_response(&parsed, Some(refresh.to_owned()))?;
+    // The refresh grant returns no id_token; keep the previous
+    // verified account identity.
+    if token.account.is_none() {
+        token.account = previous_account;
+    }
+    Ok(token)
 }
 
 /// Decode a token-endpoint response into a `Token`. Account identity

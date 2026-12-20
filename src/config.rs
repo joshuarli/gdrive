@@ -102,10 +102,14 @@ pub fn load_config(home: &Path, profile: &str) -> io::Result<Config> {
 }
 
 pub fn save_config(home: &Path, profile: &str, config: &Config) -> io::Result<()> {
-    let dir = config_path(home, profile)
-        .parent()
-        .expect("config has a parent")
-        .to_path_buf();
+    let path = config_path(home, profile);
+    let Some(dir) = path.parent() else {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "config path has no parent",
+        ));
+    };
+    let dir = dir.to_path_buf();
     fs::create_dir_all(&dir)?;
     #[cfg(unix)]
     {

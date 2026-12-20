@@ -110,15 +110,7 @@ impl<T: Transport> Drive<T> {
     /// no match exists and `Ambiguous` when more than one does. Callers
     /// must never pick the first of several.
     pub fn find_in(&mut self, parent: &str, name: &str) -> Result<Option<File>, Error> {
-        if name.is_empty()
-            || name == "."
-            || name == ".."
-            || name
-                .chars()
-                .any(|c| c.is_control() || matches!(c, '/' | '\\'))
-        {
-            return Err(Error::Scope);
-        }
+        validate_name(name)?;
         let matches = self.children(parent, Some(name))?;
         match matches.len() {
             0 => Ok(None),
@@ -133,20 +125,14 @@ impl<T: Transport> Drive<T> {
     /// folder matches and `Ambiguous` when more than one does. Callers must
     /// never pick the first of several.
     pub fn find_root_folder(&mut self, name: &str) -> Result<Option<File>, Error> {
-        if name.is_empty()
-            || name == "."
-            || name == ".."
-            || name
-                .chars()
-                .any(|c| c.is_control() || matches!(c, '/' | '\\'))
-        {
-            return Err(Error::Scope);
-        }
+        validate_name(name)?;
         let matches = self.children("root", Some(name))?;
         match matches.len() {
             0 => Ok(None),
             1 => {
-                let file = matches.into_iter().next().expect("one match");
+                let Some(file) = matches.into_iter().next() else {
+                    return Err(Error::Malformed);
+                };
                 if file.kind != Kind::Folder || file.trashed {
                     return Ok(None);
                 }
@@ -386,6 +372,21 @@ impl<T: Transport> Drive<T> {
         }
         Ok((item, parent))
     }
+}
+
+/// A single path segment: non-empty, not `.`/`..`, no separators or
+/// control characters. Shared by `find_in` and `find_root_folder`.
+fn validate_name(name: &str) -> Result<(), Error> {
+    if name.is_empty()
+        || name == "."
+        || name == ".."
+        || name
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '/' | '\\'))
+    {
+        return Err(Error::Scope);
+    }
+    Ok(())
 }
 
 fn valid_id(s: &str) -> bool {
