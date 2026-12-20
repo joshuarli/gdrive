@@ -255,7 +255,11 @@ mod tests {
     // Linux, so same-process second opens cannot prove exclusion.
     fn child_opens(path: &Path) -> bool {
         let status = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "upload::disk::tests::lock_child_opener", "--test-threads=1"])
+            .args([
+                "--exact",
+                "upload::disk::tests::lock_child_opener",
+                "--test-threads=1",
+            ])
             .env("GCSF_LOCK_CHILD_PATH", path)
             .status()
             .unwrap();
