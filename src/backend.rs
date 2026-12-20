@@ -306,6 +306,47 @@ impl Live {
         })
     }
 
+    /// Trash the folder before forgetting it, so an interrupted run can be repeated.
+    pub fn trash_root(
+        &mut self,
+        alias: &str,
+        recursive: bool,
+        dry_run: bool,
+    ) -> Result<Success, Failure> {
+        let mut connection = self.connect()?;
+        let id = connection
+            .profile
+            .root(alias)
+            .ok_or(Failure::NotFound(UNBOUND_ROOT))?
+            .folder_id
+            .clone();
+        let folder = connection.drive.stat_by_id(&id).map_err(Failure::Drive)?;
+        if !recursive
+            && !folder.trashed()
+            && !connection
+                .drive
+                .children_of(&id)
+                .map_err(Failure::Drive)?
+                .is_empty()
+        {
+            return Err(Failure::Conflict(
+                "the root folder is not empty; pass --recursive to trash it with its contents",
+            ));
+        }
+        let result = if folder.trashed() {
+            Success::Done(Action::Skip, folder)
+        } else {
+            connection.trash(folder, dry_run)?
+        };
+        if !dry_run {
+            change_roots(&connection.store, &connection.profile.account, |roots| {
+                roots.retain(|root| root.alias != alias || root.folder_id != id);
+                true
+            })?;
+        }
+        Ok(result)
+    }
+
     fn account(&self, profile: Profile) -> Success {
         Success::Account {
             profile: self.profile.clone(),
@@ -317,11 +358,29 @@ impl Live {
 }
 
 fn bind(store: &Store, account: &str, binding: RootBinding) -> Result<(), Failure> {
-    enum BindError {
-        Taken,
+    change_roots(store, account, |roots| {
+        match roots.iter().find(|root| root.alias == binding.alias) {
+            Some(bound) => bound.folder_id == binding.folder_id,
+            None => {
+                roots.push(binding);
+                true
+            }
+        }
+    })
+}
+
+/// Edit the root bindings of the same account's profile, unless `change`
+/// finds they no longer allow it.
+fn change_roots(
+    store: &Store,
+    account: &str,
+    change: impl FnOnce(&mut Vec<RootBinding>) -> bool,
+) -> Result<(), Failure> {
+    enum RootsError {
+        Changed,
         Io(io::Error),
     }
-    impl From<io::Error> for BindError {
+    impl From<io::Error> for RootsError {
         fn from(error: io::Error) -> Self {
             Self::Io(error)
         }
@@ -329,20 +388,18 @@ fn bind(store: &Store, account: &str, binding: RootBinding) -> Result<(), Failur
     let result = store.update(|current| {
         let mut profile = current
             .filter(|profile| profile.account == account)
-            .ok_or(BindError::Taken)?;
-        match profile.root(&binding.alias) {
-            Some(bound) if bound.folder_id == binding.folder_id => {}
-            Some(_) => return Err(BindError::Taken),
-            None => profile.roots.push(binding),
+            .ok_or(RootsError::Changed)?;
+        if !change(&mut profile.roots) {
+            return Err(RootsError::Changed);
         }
         Ok(profile)
     });
     match result {
         Ok(_) => Ok(()),
-        Err(BindError::Taken) => Err(Failure::Conflict(
-            "the profile or this alias changed while the root was being bound",
+        Err(RootsError::Changed) => Err(Failure::Conflict(
+            "the profile or this alias changed while the command ran",
         )),
-        Err(BindError::Io(error)) => Err(profile_failure(error)),
+        Err(RootsError::Io(error)) => Err(profile_failure(error)),
     }
 }
 
@@ -387,6 +444,14 @@ impl Connection {
                     .map(Success::Stat)
                     .map_err(Failure::Drive)
             }
+            Command::Trash(uri) => {
+                let root = self.root(uri)?;
+                let file = self.drive.stat(&root, uri).map_err(Failure::Drive)?;
+                if file.kind == Kind::Folder && !request.recursive {
+                    return Err(Failure::Local("this is a folder; pass --recursive"));
+                }
+                self.trash(file, request.dry_run)
+            }
             Command::Upload(local, uri) if request.recursive => {
                 self.upload_tree(local, uri, request.overwrite, request.dry_run)
             }
@@ -401,6 +466,20 @@ impl Connection {
                 self.download(uri, local, request.overwrite, request.dry_run)
             }
         }
+    }
+
+    fn trash(&mut self, file: File, dry_run: bool) -> Result<Success, Failure> {
+        if dry_run {
+            return Ok(Success::Planned {
+                action: Action::Trash,
+                file,
+                create_folders: Vec::new(),
+            });
+        }
+        self.google
+            .trash(&file.id)
+            .map(|file| Success::Done(Action::Trash, file))
+            .map_err(Failure::Drive)
     }
 
     pub(crate) fn root(&self, uri: &DriveUri) -> Result<Root, Failure> {

@@ -32,8 +32,8 @@ standard error.
 | `partial` | Some files of a tree failed; exit code 10 |
 | `failed` | Nothing to report but `error` |
 
-`action` is `create`, `replace`, `skip` (the destination already holds this content) or `bind`
-(`mb` adopted an existing folder). A successful copy always carries the Drive object's `id`,
+`action` is `create`, `replace`, `skip` (nothing was left to do), `bind` (`mb` adopted an existing
+folder) or `trash` (`rm` and `rb`). A successful copy always carries the Drive object's `id`,
 `bytes` and `sha256`. `sha256` is null for folders and for old objects that only have an MD5.
 
 `ls` returns an array of objects with a percent-encoded `path` relative to the listed folder.
@@ -54,7 +54,7 @@ Messages may change; match on `category` or the exit code.
 | 2 | `usage` | Fix the command |
 | 4 | `auth` | A person must run `gdrive login` |
 | 5 | `not_found` | The object, or the root alias, does not exist |
-| 6 | `conflict` | Content differs, a name is ambiguous, or another process is copying the same file |
+| 6 | `conflict` | Content differs, a name is ambiguous, a root is not empty, or another process is copying the same file |
 | 7 | `retryable_transfer` | Run the same command again |
 | 8 | `integrity` | Bytes do not match, or Drive has no checksum |
 | 9 | `local`, `quota`, `unsupported`, `rejected` | Read the message |
@@ -73,6 +73,12 @@ An interrupted process dies by the signal and prints nothing.
   and names that cannot be represented fail the command with nothing changed.
 - A tree copy continues past a failed file. It stops early after an authentication or quota
   failure, or three retryable failures in a row.
+- `rm` and `rb` only move objects to Drive's trash. `verified` then means Drive reported that exact
+  object ID as trashed. Drive purges the trash after 30 days.
+- A trashed folder takes everything below it along. That includes files added by people or other
+  programs, which gdrive cannot see and does not count when `rb` checks for an empty folder.
+- After `rm` exits 7, run it again. Exit 5 on that repeat means the first attempt took effect.
+  `rb` can always be repeated: it unbinds the alias only once the folder is in the trash.
 - `auth status` is offline. It proves that credentials are saved, not that Google still accepts
   them.
 

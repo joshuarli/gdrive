@@ -1,6 +1,7 @@
 //! Google Drive v3 request/response codec; networking and account credentials live outside it.
 
 use super::{Ack, Error, Identity, Intent, Provider, Verified, valid_id, valid_intent};
+use crate::drive;
 use std::borrow::Cow;
 use std::io;
 
@@ -122,6 +123,35 @@ impl<W: Wire> Google<W> {
         let url = format!("{}/drive/v3/files", self.origin);
         let reply = self.json_request(Method::Post, url, body)?;
         self.decode_created(reply)
+    }
+
+    /// Move a file, or a folder with everything below it, to Drive's trash.
+    /// Returns what Drive reports for that ID afterwards.
+    pub fn trash(&mut self, id: &str) -> Result<drive::File, drive::Error> {
+        if !valid_id(id) {
+            return Err(drive::Error::Scope);
+        }
+        let url = format!(
+            "{}/drive/v3/files/{id}?fields={}",
+            self.origin,
+            drive::FILE_FIELDS
+        );
+        let reply = self
+            .json_request(Method::Patch, url, br#"{"trashed":true}"#.to_vec())
+            .map_err(|error| match error {
+                Error::AuthorizationRequired => drive::Error::Auth,
+                Error::Retryable => drive::Error::Retryable,
+                _ => drive::Error::Malformed,
+            })?;
+        if reply.status != 200 {
+            return Err(drive::refusal(reply.status, reply.body.as_slice()));
+        }
+        let raw = serde_json::from_slice(&reply.body).map_err(|_| drive::Error::Malformed)?;
+        let file = drive::decode_file(&raw)?;
+        if file.id != id || !file.trashed {
+            return Err(drive::Error::Malformed);
+        }
+        Ok(file)
     }
 }
 

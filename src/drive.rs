@@ -341,27 +341,10 @@ impl<T: Transport> Drive<T> {
                 Error::Retryable
             }
         })?;
-        match response.status {
-            200 => Ok(response.body),
-            401 => Err(Error::Auth),
-            403 => {
-                let mut body = Vec::new();
-                response
-                    .body
-                    .take(64 * 1024)
-                    .read_to_end(&mut body)
-                    .map_err(|_| Error::Retryable)?;
-                Err(if google::rate_limited(&body) {
-                    Error::Retryable
-                } else if google::quota_exceeded(&body) {
-                    Error::Quota
-                } else {
-                    Error::Rejected
-                })
-            }
-            404 => Err(Error::Missing),
-            408 | 429 | 500..=599 => Err(Error::Retryable),
-            _ => Err(Error::Rejected),
+        if response.status == 200 {
+            Ok(response.body)
+        } else {
+            Err(refusal(response.status, response.body))
         }
     }
 
@@ -485,6 +468,27 @@ impl<T: Transport> Drive<T> {
             };
         }
         Ok((item, parent))
+    }
+}
+
+/// What a status other than 200 means.
+pub(crate) fn refusal(status: u16, body: impl Read) -> Error {
+    match status {
+        401 => Error::Auth,
+        403 => {
+            let mut bytes = Vec::new();
+            if body.take(64 * 1024).read_to_end(&mut bytes).is_err() || google::rate_limited(&bytes)
+            {
+                Error::Retryable
+            } else if google::quota_exceeded(&bytes) {
+                Error::Quota
+            } else {
+                Error::Rejected
+            }
+        }
+        404 => Error::Missing,
+        408 | 429 | 500..=599 => Error::Retryable,
+        _ => Error::Rejected,
     }
 }
 

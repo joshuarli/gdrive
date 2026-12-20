@@ -2,7 +2,7 @@
 
 A command-line tool that copies files to and from Google Drive, built for agents and
 unattended jobs. Every upload and download is verified against Drive's checksum, an
-interrupted upload resumes, and nothing is ever deleted.
+interrupted upload resumes, and nothing is ever deleted permanently.
 
 ## Install
 
@@ -36,6 +36,7 @@ gdrive stat drive://archives/letterboxd/backup.sqlite.zst
 gdrive cp drive://archives/letterboxd/backup.sqlite.zst ./restored.sqlite.zst
 gdrive cp -r drive://archives/letterboxd/ ./letterboxd/
 gdrive sync ./export drive://archives/export/
+gdrive rm drive://archives/letterboxd/backup.sqlite.zst
 ```
 
 `gdrive --help` is the complete reference. Use `--profile NAME` or `GDRIVE_PROFILE` to
@@ -51,6 +52,8 @@ whether to sign in, retry, or stop. The [CLI contract](docs/cli-contract.md) def
 - A file whose content differs is replaced only by `sync` or with `--overwrite`. Drive keeps
   its ID.
 - `sync` uploads only and never removes anything from Drive.
+- `rm` and `rb` move things to Drive's trash, where you can restore them until Drive purges
+  them after 30 days. gdrive cannot delete permanently or empty the trash.
 - Google Docs, shortcuts and symbolic links are refused.
 - Drive has no compare-and-swap. If another program changes a file while gdrive replaces it,
   the last write wins.

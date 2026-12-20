@@ -43,10 +43,11 @@ Exit codes:
   2 usage error          7 retryable failure    10 some files of a tree failed
   4 not signed in
 
-Only `login` opens a browser. Nothing is ever deleted, and an existing file with
-different content is replaced only by sync or with --overwrite. Ctrl-C stops at
-once and is safe: run the same command again to resume an upload or restart a
-download.
+Only `login` opens a browser. Only rm and rb remove anything, and only to Drive's
+trash, where a person can restore it until Drive purges it after 30 days. An
+existing file with different content is replaced only by sync or with --overwrite.
+Ctrl-C stops at once and is safe: run the same command again to resume an upload or
+restart a download.
 ";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -138,6 +139,21 @@ const SPECS: &[Spec] = &[
         options: &[Opt::DryRun],
         examples: &["gdrive sync ./export drive://archives/export/"],
     },
+    Spec {
+        name: "rm",
+        operands: "drive://ALIAS/PATH",
+        about: "Move a file, or with --recursive a folder, to Drive's trash.",
+        options: &[Opt::Recursive, Opt::DryRun],
+        examples: &["gdrive rm drive://archives/letterboxd/old.sqlite.zst"],
+    },
+    Spec {
+        name: "rb",
+        operands: "drive://ALIAS",
+        about: "Move a root folder to Drive's trash and forget its alias.\n  \
+                A folder that is not empty needs --recursive.",
+        options: &[Opt::Recursive, Opt::DryRun],
+        examples: &["gdrive rb -r drive://scratch"],
+    },
 ];
 
 impl Spec {
@@ -197,6 +213,11 @@ enum Invocation {
     Login(Option<PathBuf>),
     AuthStatus,
     MakeRoot { alias: String, dry_run: bool },
+    TrashRoot {
+        alias: String,
+        recursive: bool,
+        dry_run: bool,
+    },
     Transfer(Request),
 }
 
@@ -216,6 +237,7 @@ pub enum Action {
     Skip,
     /// An existing folder becomes a root.
     Bind,
+    Trash,
 }
 
 impl Action {
@@ -225,6 +247,7 @@ impl Action {
             Self::Replace => "replace",
             Self::Skip => "skip",
             Self::Bind => "bind",
+            Self::Trash => "trash",
         }
     }
 }
@@ -516,7 +539,23 @@ fn invocation(
                 dry_run: has(Opt::DryRun),
             });
         }
-        ("mb", _) => return Err("mb takes one drive://ALIAS without a path"),
+        ("rb", (Some(Remote(uri)), None, None)) if uri.path().is_empty() => {
+            return Ok(Invocation::TrashRoot {
+                alias: uri.root().to_owned(),
+                recursive: has(Opt::Recursive),
+                dry_run: has(Opt::DryRun),
+            });
+        }
+        ("mb" | "rb", _) => return Err("this command takes one drive://ALIAS without a path"),
+        ("rm", (Some(Remote(uri)), None, None)) => {
+            if uri.path().is_empty() {
+                return Err("rm needs a path below the root; rb removes a whole root");
+            }
+            if uri.is_directory() && !has(Opt::Recursive) {
+                return Err("rm of a Drive folder requires --recursive");
+            }
+            Command::Trash(uri)
+        }
         ("ls", (Some(Remote(uri)), None, None)) => Command::List(uri),
         ("stat", (Some(Remote(uri)), None, None)) => Command::Stat(uri),
         ("cp", (Some(Local(local)), Some(Remote(uri)), None)) => Command::Upload(local, uri),
@@ -625,6 +664,9 @@ pub fn run(
         Invocation::Login(_) => ("login", Json::Null),
         Invocation::AuthStatus => ("auth", Json::Null),
         Invocation::MakeRoot { dry_run, .. } => ("mb", json!({ "dry_run": dry_run })),
+        Invocation::TrashRoot {
+            recursive, dry_run, ..
+        } => ("rb", json!({ "dry_run": dry_run, "recursive": recursive })),
         Invocation::Transfer(request) => (request.command.name(), request.summary()),
         Invocation::Help(_) | Invocation::Version => return Ok(0),
     };
@@ -633,6 +675,11 @@ pub fn run(
         Invocation::Login(client_json) => backend.login(client_json),
         Invocation::AuthStatus => backend.auth_status(),
         Invocation::MakeRoot { alias, dry_run } => backend.make_root(alias, dry_run),
+        Invocation::TrashRoot {
+            alias,
+            recursive,
+            dry_run,
+        } => backend.trash_root(&alias, recursive, dry_run),
         Invocation::Transfer(request) => backend.execute(&request),
         Invocation::Help(_) | Invocation::Version => {
             Err(Failure::Local("no operation was requested"))

@@ -55,6 +55,8 @@ const TRANSFERS: &[&[&str]] = &[
     &["cp", "--", "-prefix", "drive://archives/archive"],
     &["cp", "-r", "drive://archives/a/", "./a"],
     &["sync", "./a", "drive://archives/a/"],
+    &["rm", "-r", "drive://archives/a/"],
+    &["rb", "drive://archives"],
 ];
 
 #[test]
@@ -120,6 +122,11 @@ fn syntax_errors_fail_before_any_operation() {
         &["ls", "drive://archives/", "more"],
         &["ls", "drive://archives/", "-r", "-r"],
         &["mb", "drive://archives/folder"],
+        &["rb", "drive://archives/folder"],
+        &["rm", "-r", "drive://archives/"],
+        &["rm", "drive://archives/folder/"],
+        &["rm", "./local"],
+        &["rm", "drive://archives/a", "drive://archives/b"],
         &["mb", "drive://archives", "--client-json", "x"],
         &["auth"],
         &["auth", "shh"],
@@ -161,7 +168,7 @@ fn help_is_complete_offline_and_the_same_for_a_bare_invocation() {
     assert_eq!(cli.text(&[]), help);
     assert_eq!(cli.text(&["-h"]), help);
     let mut position = 0;
-    for command in ["login", "auth status", "mb", "ls", "stat", "cp", "sync"] {
+    for command in ["login", "auth status", "mb", "ls", "stat", "cp", "sync", "rm", "rb"] {
         let usage = help[position..]
             .find(&format!("\ngdrive {command}"))
             .unwrap_or_else(|| panic!("{command} is missing or out of order"));
