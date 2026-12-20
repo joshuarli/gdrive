@@ -45,5 +45,4 @@ Then move the `gdrive-qualification` folder to the trash in Drive.
 | --- | --- | --- |
 | 2026-12-19 | before the rename, `master` | Sign-in and token refresh, `mb`, a 48-byte upload, an identical repeat without a new object, an overwrite that kept the object ID, automatic nested folders, and a byte-identical restore |
 | 2026-12-20 | before the rename, `ddbf45b` | A 20,971,520-byte upload in three chunks, 2.9 s, and a byte-identical restore |
-
-No live run covers a release named gdrive yet.
+| 2026-12-20 | `release-40673b90` | The procedure above, an empty file both ways, a 160,000,000-byte upload killed at 16,777,216 bytes that resumed from that offset and kept its object ID, and Letterboxd snapshot publish, verify and restore with a synthetic archive, plain and compressed |
