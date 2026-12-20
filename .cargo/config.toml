@@ -11,3 +11,6 @@ rustflags = ["-C", "link-self-contained=yes", "-C", "target-feature=+crt-static"
 [target.aarch64-unknown-linux-musl]
 linker = "rust-lld"
 rustflags = ["-C", "link-self-contained=yes", "-C", "target-feature=+crt-static"]
+
+[registries.mycrates]
+index = "sparse+https://crates.17166969.xyz/current/registry/"
