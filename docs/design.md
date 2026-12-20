@@ -7,8 +7,13 @@ filesystem, whose last revision is `db40900b600dfc200ff196d44eac3a11ef47a65b`.
 
 gdrive copies files. It will not mount or emulate a filesystem, watch for changes, run as a
 service, speak the S3 protocol, support other clouds, or grow into a backup system. A consumer
-that needs a schedule, retention or consistent database snapshots provides them itself. Deleting
-or moving Drive files, and syncing from Drive, wait for a consumer that needs them.
+that needs a schedule, retention or consistent database snapshots provides them itself. Moving
+Drive files and syncing from Drive wait for a consumer that needs them.
+
+Removal goes only to Drive's trash, so a mistaken `rm` can be undone in Drive. gdrive will not
+delete permanently or empty the trash. `rm` refuses a bare alias, because
+`rm -r "drive://archives/$name"` with an empty variable would otherwise trash the whole root.
+Removing a root takes its own command, `rb`.
 
 ## State
 

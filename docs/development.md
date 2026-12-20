@@ -39,7 +39,7 @@ gdrive cp drive://gdrive-qualification/nested/probe restored
 cmp probe restored
 ```
 
-Then move the `gdrive-qualification` folder to the trash in Drive.
+Then move the folder to the trash with `gdrive rb -r drive://gdrive-qualification`.
 
 | Date | Revision | Result |
 | --- | --- | --- |

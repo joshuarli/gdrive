@@ -26,6 +26,8 @@ pub enum Command {
     /// Nondeleting local-to-Drive tree sync: every local file ends
     /// present with matching content; remote-only entries are kept.
     Sync(PathBuf, DriveUri),
+    /// Move to Drive's trash. Nothing is deleted permanently.
+    Trash(DriveUri),
 }
 
 impl Command {
@@ -35,6 +37,7 @@ impl Command {
             Self::Stat(_) => "stat",
             Self::Upload(..) | Self::Download(..) => "cp",
             Self::Sync(..) => "sync",
+            Self::Trash(_) => "rm",
         }
     }
 
@@ -51,6 +54,7 @@ impl Command {
         match self {
             Self::List(remote)
             | Self::Stat(remote)
+            | Self::Trash(remote)
             | Self::Upload(_, remote)
             | Self::Download(remote, _)
             | Self::Sync(_, remote) => remote,

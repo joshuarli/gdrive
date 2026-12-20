@@ -290,6 +290,7 @@ fn roots_bind_once_and_survive_a_dry_run() {
     let made = host.run(&["mb", "drive://media"], 0);
     assert_eq!(made["result"]["action"], "create");
     assert_eq!(host.run(&["mb", "drive://media"], 0)["result"]["action"], "skip");
+    assert_eq!(host.run(&["mb", "drive://media", "--dryrun"], 0)["outcome"], "planned");
     assert_eq!(host.state().named("media").len(), 1);
     let found = host.state().add("top-id", "existing", FOLDER, b"");
     let bound = host.run(&["mb", "drive://existing"], 0);
@@ -375,4 +376,95 @@ fn private_files_stay_private() {
             }
         }
     }
+}
+
+#[test]
+fn rm_trashes_exactly_the_named_object() {
+    let host = Host::new();
+    let file = host.state().add("root-id", "old", BINARY, b"old");
+    let folder = host.state().add("root-id", "folder", FOLDER, b"");
+    host.state().add(&folder, "inside", BINARY, b"inside");
+    host.state().add("root-id", "kept", BINARY, b"kept");
+
+    let plan = host.run(&["rm", "drive://archives/old", "--dryrun"], 0);
+    assert_eq!(plan["outcome"], "planned");
+    assert_eq!(plan["result"]["action"], "trash");
+    host.run(&["rm", "drive://archives/folder"], 9);
+    host.run(&["rm", "drive://archives/absent"], 5);
+    host.run(&["rm", "-r", "drive://archives/kept/"], 9);
+    assert_eq!(host.state().writes(), 0);
+
+    let gone = host.run(&["rm", "drive://archives/old"], 0);
+    assert_eq!(gone["outcome"], "verified");
+    assert_eq!(gone["result"]["action"], "trash");
+    assert_eq!(gone["result"]["id"], file.as_str());
+    host.run(&["rm", "drive://archives/old"], 5);
+    let gone = host.run(&["rm", "-r", "drive://archives/folder/"], 0);
+    assert_eq!(gone["result"]["id"], folder.as_str());
+    host.run(&["stat", "drive://archives/folder/inside"], 5);
+
+    assert_eq!(host.state().writes(), 2);
+    let listed = host.run(&["ls", "-r", "drive://archives/"], 0);
+    assert_eq!(listed["result"].as_array().unwrap().len(), 1);
+    assert_eq!(listed["result"][0]["path"], "kept");
+}
+
+#[test]
+fn rm_changes_nothing_when_the_name_is_ambiguous_or_drive_refuses() {
+    let host = Host::new();
+    let first = host.state().add("root-id", "twin", BINARY, b"1");
+    let second = host.state().add("root-id", "twin", BINARY, b"2");
+    let failed = host.run(&["rm", "drive://archives/twin"], 6);
+    assert_eq!(failed["error"]["candidate_ids"], json!([first, second]));
+    assert_eq!(host.state().writes(), 0);
+
+    host.state().add("root-id", "file", BINARY, b"file");
+    for (status, code, category) in [(403, 9, "rejected"), (404, 5, "not_found"), (503, 7, "retryable_transfer")] {
+        host.state().trash_error = Some(status);
+        let failed = host.run(&["rm", "drive://archives/file"], code);
+        assert_eq!(failed["error"]["category"], category);
+    }
+    host.state().trash_error = None;
+    host.run(&["rm", "drive://archives/file"], 0);
+}
+
+#[test]
+fn rb_trashes_a_root_and_forgets_its_alias() {
+    let host = Host::new();
+    let made = host.run(&["mb", "drive://scratch"], 0);
+    let id = made["result"]["id"].as_str().unwrap().to_owned();
+    host.state().add(&id, "file", BINARY, b"file");
+    host.run(&["rb", "drive://scratch"], 6);
+    host.state().object(&id).name = "renamed".into();
+    host.run(&["mb", "drive://renamed"], 0);
+    let plan = host.run(&["rb", "-r", "drive://scratch", "--dryrun"], 0);
+    assert_eq!(plan["outcome"], "planned");
+    host.state().trash_error = Some(503);
+    host.run(&["rb", "-r", "drive://scratch"], 7);
+    host.state().trash_error = None;
+    assert!(!host.state().object(&id).trashed);
+    host.run(&["ls", "drive://scratch/"], 0);
+
+    let gone = host.run(&["rb", "-r", "drive://scratch"], 0);
+    assert_eq!(gone["result"]["action"], "trash");
+    assert!(host.state().object(&id).trashed);
+    assert!(!host.state().object("root-id").trashed);
+    let roots = || host.run(&["auth", "status"], 0)["result"]["roots"].clone();
+    assert_eq!(roots(), json!(["archives"]));
+    host.run(&["rb", "-r", "drive://scratch"], 5);
+
+    host.run(&["mb", "drive://empty"], 0);
+    host.run(&["rb", "drive://empty"], 0);
+    assert_eq!(roots(), json!(["archives"]));
+
+    host.state().object("root-id").trashed = true;
+    let writes = host.state().writes();
+    let plan = host.run(&["rb", "drive://archives", "--dryrun"], 0);
+    assert_eq!(plan["outcome"], "planned");
+    assert_eq!(plan["result"]["action"], "skip");
+    assert_eq!(roots(), json!(["archives"]));
+    let gone = host.run(&["rb", "drive://archives"], 0);
+    assert_eq!(gone["result"]["action"], "skip");
+    assert_eq!(host.state().writes(), writes);
+    assert_eq!(roots(), json!([]));
 }

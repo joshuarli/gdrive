@@ -47,6 +47,8 @@ pub struct State {
     pub broken_prefix: Option<&'static str>,
     /// Send half of any download, then hold the connection open.
     pub stall_downloads: bool,
+    /// Answer a request to trash an object with this status.
+    pub trash_error: Option<u16>,
     next: usize,
 }
 
@@ -104,6 +106,7 @@ impl Host {
             chunk_budget: None,
             broken_prefix: None,
             stall_downloads: false,
+            trash_error: None,
             next: 0,
         }));
         let shared = state.clone();
@@ -467,6 +470,17 @@ fn serve(mut stream: TcpStream, port: u16, shared: &Mutex<State>) -> io::Result<
                 },
             });
             respond(&mut stream, 200, &[("Location", &session("", &upload))], b"")
+        }
+        ("PATCH", path) if path.starts_with("/drive/v3/files/") => {
+            if let Some(status) = state.trash_error {
+                return respond(&mut stream, status, &[], b"{}");
+            }
+            let body: Value = serde_json::from_slice(&request.body)?;
+            assert_eq!(body, json!({ "trashed": true }));
+            let object = state.object(path.strip_prefix("/drive/v3/files/").unwrap());
+            object.trashed = true;
+            let body = metadata(object).to_string();
+            respond(&mut stream, 200, &[], body.as_bytes())
         }
         ("PATCH", path) => {
             let id = path.strip_prefix("/upload/drive/v3/files/").unwrap();
