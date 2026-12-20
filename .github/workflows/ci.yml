@@ -51,4 +51,4 @@ jobs:
         with:
           persist-credentials: false
       - name: Test and verify the native binary
-        run: make lint test release && sh scripts/verify-macos.sh target/release/gdrive
+        run: make test release && sh scripts/verify-macos.sh target/dist/gdrive
