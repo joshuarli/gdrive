@@ -150,7 +150,7 @@ const SPECS: &[Spec] = &[
         name: "rb",
         operands: "drive://ALIAS",
         about: "Move a root folder to Drive's trash and forget its alias.\n  \
-                A folder that is not empty needs --recursive.",
+                Without --recursive it refuses a folder in which gdrive sees anything.",
         options: &[Opt::Recursive, Opt::DryRun],
         examples: &["gdrive rb -r drive://scratch"],
     },

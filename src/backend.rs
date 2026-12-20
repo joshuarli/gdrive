@@ -270,7 +270,7 @@ impl Live {
         let mut connection = self.connect()?;
         if let Some(binding) = connection.profile.root(&alias) {
             let file = bound_folder(&mut connection.drive, &binding.folder_id)?;
-            return Ok(Success::Done(Action::Skip, file));
+            return Ok(unchanged(file, dry_run));
         }
         let existing = connection
             .drive
@@ -306,7 +306,8 @@ impl Live {
         })
     }
 
-    /// Trash the folder before forgetting it, so an interrupted run can be repeated.
+    /// Trash the folder before forgetting every alias bound to it, so an
+    /// interrupted run can be repeated.
     pub fn trash_root(
         &mut self,
         alias: &str,
@@ -317,7 +318,9 @@ impl Live {
         let id = connection
             .profile
             .root(alias)
-            .ok_or(Failure::NotFound(UNBOUND_ROOT))?
+            .ok_or(Failure::NotFound(
+                "root alias is not bound in this profile; there is nothing to trash",
+            ))?
             .folder_id
             .clone();
         let folder = connection.drive.stat_by_id(&id).map_err(Failure::Drive)?;
@@ -334,13 +337,13 @@ impl Live {
             ));
         }
         let result = if folder.trashed() {
-            Success::Done(Action::Skip, folder)
+            unchanged(folder, dry_run)
         } else {
             connection.trash(folder, dry_run)?
         };
         if !dry_run {
             change_roots(&connection.store, &connection.profile.account, |roots| {
-                roots.retain(|root| root.alias != alias || root.folder_id != id);
+                roots.retain(|root| root.folder_id != id);
                 true
             })?;
         }
@@ -354,6 +357,18 @@ impl Live {
             scope: profile.token.scope,
             roots: profile.roots.into_iter().map(|r| r.alias).collect(),
         }
+    }
+}
+
+fn unchanged(file: File, dry_run: bool) -> Success {
+    if dry_run {
+        Success::Planned {
+            action: Action::Skip,
+            file,
+            create_folders: Vec::new(),
+        }
+    } else {
+        Success::Done(Action::Skip, file)
     }
 }
 

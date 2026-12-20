@@ -54,7 +54,7 @@ whether to sign in, retry, or stop. The [CLI contract](docs/cli-contract.md) def
 - `sync` uploads only and never removes anything from Drive.
 - `rm` and `rb` move things to Drive's trash, where you can restore them until Drive purges
   them after 30 days. gdrive cannot delete permanently or empty the trash.
-- Google Docs, shortcuts and symbolic links are refused.
+- Copying refuses Google Docs, shortcuts and symbolic links.
 - Drive has no compare-and-swap. If another program changes a file while gdrive replaces it,
   the last write wins.
 - Back up a database from a snapshot, never from its live files.

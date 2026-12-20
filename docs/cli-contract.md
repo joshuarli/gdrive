@@ -77,8 +77,9 @@ An interrupted process dies by the signal and prints nothing.
   object ID as trashed. Drive purges the trash after 30 days.
 - A trashed folder takes everything below it along. That includes files added by people or other
   programs, which gdrive cannot see and does not count when `rb` checks for an empty folder.
-- After `rm` exits 7, run it again. Exit 5 on that repeat means the first attempt took effect.
-  `rb` can always be repeated: it unbinds the alias only once the folder is in the trash.
+- A failed `rm` or `rb` may still have reached Drive, and both are safe to repeat. If the first
+  `rm` took effect, the repeat exits 5. `rb` unbinds every alias of the folder, and only once the
+  folder is in the trash.
 - `auth status` is offline. It proves that credentials are saved, not that Google still accepts
   them.
 
