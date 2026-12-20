@@ -3,6 +3,7 @@
 use super::{Checkpoint, Identity, Intent, Receipt};
 use crate::private::{Lock, PrivateDir, invalid};
 use serde_json::{Value, json};
+use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -30,10 +31,7 @@ impl DiskCheckpoint {
     }
 
     pub fn load(&self) -> io::Result<Option<Receipt>> {
-        self.dir
-            .read(RECORD, MAX)?
-            .map(|bytes| decode(&bytes))
-            .transpose()
+        load(&self.dir)
     }
 
     /// Discard the stored receipt under the exclusive lock.
@@ -48,6 +46,29 @@ impl DiskCheckpoint {
         self.dir.remove(LOCK)?;
         std::fs::remove_dir(&self.path)
     }
+}
+
+/// Read the receipt in `path` without changing the directory. Fails with
+/// `WouldBlock` while its writer is running.
+pub fn peek(path: &Path) -> io::Result<Option<Receipt>> {
+    let Some(dir) = PrivateDir::open(path)? else {
+        return Ok(None);
+    };
+    let _lock = match File::open(path.join(LOCK)) {
+        Ok(file) => {
+            file.try_lock().map_err(io::Error::from)?;
+            Some(file)
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e),
+    };
+    load(&dir)
+}
+
+fn load(dir: &PrivateDir) -> io::Result<Option<Receipt>> {
+    dir.read(RECORD, MAX)?
+        .map(|bytes| decode(&bytes))
+        .transpose()
 }
 
 impl Checkpoint for DiskCheckpoint {
@@ -156,41 +177,15 @@ mod tests {
         }
     }
 
-    // Child-process opener for the lock tests: flock excludes other
-    // processes, but two opens from the same process do not conflict on
-    // Linux, so same-process second opens cannot prove exclusion.
-    fn child_opens(path: &Path) -> bool {
-        let status = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "upload::disk::tests::lock_child_opener",
-                "--test-threads=1",
-            ])
-            .env("GDRIVE_LOCK_CHILD_PATH", path)
-            .status()
-            .unwrap();
-        status.success()
-    }
-
     #[test]
-    fn lock_child_opener() {
-        // Runs as a child process only; the parent test sets the path.
-        let Ok(path) = std::env::var("GDRIVE_LOCK_CHILD_PATH") else {
-            return;
-        };
-        assert!(DiskCheckpoint::open(Path::new(&path)).is_ok());
-    }
-
-    #[test]
-    fn concurrent_open_excludes_second_writer() {
+    fn a_second_writer_is_refused_until_the_first_closes() {
         let dir = tempfile::tempdir().unwrap();
-        let first = DiskCheckpoint::open(&dir.path().join("up")).unwrap();
-        // A second opener from another process must fail fast
-        // (flock is nonblocking-exclusive), not corrupt state.
-        assert!(!child_opens(&dir.path().join("up")));
+        let path = dir.path().join("up");
+        let first = DiskCheckpoint::open(&path).unwrap();
+        let error = DiskCheckpoint::open(&path).err().unwrap();
+        assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
         drop(first);
-        // After the first closes, a new opener succeeds.
-        assert!(child_opens(&dir.path().join("up")));
+        DiskCheckpoint::open(&path).unwrap();
     }
 
     #[test]
@@ -217,18 +212,5 @@ mod tests {
         let loaded = store.load().unwrap().expect("receipt survives");
         assert_eq!(loaded.id(), "gen-1");
         assert_eq!(loaded.committed(), 0);
-    }
-
-    #[test]
-    fn concurrent_saves_from_two_openers_are_serialized_by_lock() {
-        // Hold the first opener across a second open attempt from
-        // another process. The second must fail while the first holds
-        // the flock; releasing the first must let a fresh open succeed.
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("up");
-        let first = DiskCheckpoint::open(&path).unwrap();
-        assert!(!child_opens(&path));
-        drop(first);
-        assert!(child_opens(&path));
     }
 }

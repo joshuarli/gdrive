@@ -478,7 +478,7 @@ fn auth_failure(error: AuthError) -> Failure {
         AuthError::Io(_) => Failure::Local("local I/O failed during sign-in"),
         AuthError::Client => Failure::Local("--client-json is not a Google OAuth client document"),
         AuthError::Timeout => Failure::Auth("sign-in timed out waiting for the browser"),
-        AuthError::Callback | AuthError::StateMismatch => {
+        AuthError::Callback => {
             Failure::Auth("the browser returned an invalid sign-in response")
         }
         AuthError::Denied => Failure::Auth("sign-in was denied"),

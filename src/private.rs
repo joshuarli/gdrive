@@ -152,7 +152,8 @@ fn check_access(fd: &OwnedFd, dir: bool) -> io::Result<()> {
     let valid = if dir {
         typ == FileType::Directory && mode == OWNER_DIR
     } else {
-        typ == FileType::RegularFile && mode == OWNER_FILE && info.st_nlink == 1
+        // No link at all means another process replaced the file after it was opened.
+        typ == FileType::RegularFile && mode == OWNER_FILE && info.st_nlink <= 1
     };
     if !valid || info.st_uid != geteuid().as_raw() {
         return Err(io::Error::new(
@@ -165,4 +166,25 @@ fn check_access(fd: &OwnedFd, dir: bool) -> io::Result<()> {
 
 pub(crate) fn invalid(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_reader_survives_a_concurrent_replacement_but_not_a_shared_file() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("private");
+        let dir = PrivateDir::create(&path).unwrap();
+        dir.replace("record", b"old").unwrap();
+        let open = File::open(path.join("record")).unwrap().into();
+        dir.replace("record", b"new").unwrap();
+        check_access(&open, false).unwrap();
+        assert_eq!(dir.read("record", 8).unwrap().unwrap(), b"new");
+
+        std::fs::hard_link(path.join("record"), path.join("shared")).unwrap();
+        let error = dir.read("record", 8).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+    }
 }
