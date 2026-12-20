@@ -35,30 +35,30 @@ if [ -z "$MOUNT_POINT" ]; then
 fi
 
 if [ "$ACCEPT_RISK" = false ]; then
-    echo -e "${YELLOW}╔═══════════════════════════════════════════════════════════════╗${NC}"
-    echo -e "${YELLOW}║${NC}  ${RED}⚠ WARNING: This test will modify your Google Drive${NC}          ${YELLOW}║${NC}"
-    echo -e "${YELLOW}╚═══════════════════════════════════════════════════════════════╝${NC}"
+    printf '%b\n' "${YELLOW}╔═══════════════════════════════════════════════════════════════╗${NC}"
+    printf '%b\n' "${YELLOW}║${NC}  ${RED}⚠ WARNING: This test will modify your Google Drive${NC}          ${YELLOW}║${NC}"
+    printf '%b\n' "${YELLOW}╚═══════════════════════════════════════════════════════════════╝${NC}"
     echo ""
-    echo -e "${CYAN}This test script will:${NC}"
+    printf '%b\n' "${CYAN}This test script will:${NC}"
     echo "  • Create files and directories in your mounted Google Drive"
     echo "  • Write, modify, and delete test data"
     echo "  • Move files between directories"
     echo "  • Create files up to 64MB in size"
     echo ""
-    echo -e "${CYAN}Mount point:${NC} $MOUNT_POINT"
-    echo -e "${CYAN}Test directory:${NC} $MOUNT_POINT/gcsf_integration_test_*"
+    printf '%b\n' "${CYAN}Mount point:${NC} $MOUNT_POINT"
+    printf '%b\n' "${CYAN}Test directory:${NC} $MOUNT_POINT/gcsf_integration_test_*"
     echo ""
-    echo -e "${YELLOW}The test creates an isolated directory and cleans up after itself,${NC}"
-    echo -e "${YELLOW}but you should understand the risks before proceeding.${NC}"
+    printf '%b\n' "${YELLOW}The test creates an isolated directory and cleans up after itself,${NC}"
+    printf '%b\n' "${YELLOW}but you should understand the risks before proceeding.${NC}"
     echo ""
-    echo -e "${GREEN}To run this test, add the --accept-risk flag:${NC}"
-    echo -e "  $0 ${GREEN}--accept-risk${NC} $MOUNT_POINT"
+    printf '%b\n' "${GREEN}To run this test, add the --accept-risk flag:${NC}"
+    printf '%b\n' "  $0 ${GREEN}--accept-risk${NC} $MOUNT_POINT"
     echo ""
     exit 1
 fi
 
 if [ ! -d "$MOUNT_POINT" ]; then
-    echo -e "${RED}ERROR: Mount point '$MOUNT_POINT' does not exist${NC}"
+    printf '%b\n' "${RED}ERROR: Mount point '$MOUNT_POINT' does not exist${NC}"
     exit 1
 fi
 
@@ -66,7 +66,7 @@ MOUNT_POINT=$(cd "$MOUNT_POINT" && pwd -P)
 
 assert_mount_active() {
     if ! mount | grep -F " on $MOUNT_POINT " >/dev/null; then
-        echo -e "${RED}ERROR: GCSF is no longer mounted at '$MOUNT_POINT'${NC}"
+        printf '%b\n' "${RED}ERROR: GCSF is no longer mounted at '$MOUNT_POINT'${NC}"
         exit 1
     fi
 }
@@ -77,7 +77,7 @@ TEST_DIR="$MOUNT_POINT/gcsf_ops_test_$(date +%s)"
 
 cleanup() {
     echo ""
-    echo -e "${BLUE}=== Cleanup ===${NC}"
+    printf '%b\n' "${BLUE}=== Cleanup ===${NC}"
     if [ -d "$TEST_DIR" ]; then
         echo "Removing test directory: $TEST_DIR"
         rm -rf "$TEST_DIR" 2>/dev/null || true
@@ -88,22 +88,22 @@ trap cleanup EXIT
 
 log_test() {
     echo ""
-    echo -e "${BLUE}=== TEST $1: $2 ===${NC}"
+    printf '%b\n' "${BLUE}=== TEST $1: $2 ===${NC}"
     TESTS_RUN=$((TESTS_RUN + 1))
 }
 
 log_pass() {
-    echo -e "${GREEN}✓ PASS${NC}: $1"
+    printf '%b\n' "${GREEN}✓ PASS${NC}: $1"
     TESTS_PASSED=$((TESTS_PASSED + 1))
 }
 
 log_fail() {
-    echo -e "${RED}✗ FAIL${NC}: $1"
+    printf '%b\n' "${RED}✗ FAIL${NC}: $1"
     TESTS_FAILED=$((TESTS_FAILED + 1))
 }
 
 log_info() {
-    echo -e "${CYAN}ℹ${NC} $1"
+    printf '%b\n' "${CYAN}ℹ${NC} $1"
 }
 
 wait_for_sync() {
@@ -206,7 +206,7 @@ assert_file_size_greater() {
     fi
 
     local actual_size
-    actual_size=$(stat -f%z "$filepath" 2>/dev/null)
+    actual_size=$(wc -c < "$filepath" | tr -d " ")
 
     if [ "$actual_size" -gt "$min_size" ]; then
         log_pass "$description (size: $actual_size bytes)"
@@ -569,7 +569,7 @@ test_content_integrity() {
     printf '\x00\x01\x02\xFF' > "$test_dir/binary.dat"
     wait_for_sync
     local size
-    size=$(stat -f%z "$test_dir/binary.dat" 2>/dev/null)
+    size=$(wc -c < "$test_dir/binary.dat" | tr -d " ")
     if [ "$size" -eq 4 ]; then
         log_pass "Binary data size correct"
     else
@@ -639,8 +639,8 @@ test_concurrent_operations() {
     if [ "$content_ok" -eq 10 ]; then
         log_pass "All concurrent file contents correct"
     else
-        echo -e "${RED}✗ FAIL: Only $content_ok/10 files have correct content after 3 attempts${NC}"
-        echo -e "${RED}Failed files:$failed_files${NC}"
+        printf '%b\n' "${RED}✗ FAIL: Only $content_ok/10 files have correct content after 3 attempts${NC}"
+        printf '%b\n' "${RED}Failed files:$failed_files${NC}"
         ((TESTS_FAILED++))
     fi
 }
@@ -766,7 +766,7 @@ test_large_file_sequential_read() {
     local_copy=$(mktemp)
     head -c $((size_mib * 1024 * 1024)) /dev/urandom > "$local_copy"
     local expected_sum
-    expected_sum=$(shasum -a 256 < "$local_copy" | cut -d' ' -f1)
+    expected_sum=$(sha256sum < "$local_copy" | cut -d' ' -f1)
 
     log_info "Uploading ${size_mib}MiB of random data"
     cp "$local_copy" "$test_dir/random.dat"
@@ -774,7 +774,7 @@ test_large_file_sequential_read() {
 
     log_info "Warming the cache and verifying content"
     local actual_sum
-    actual_sum=$(shasum -a 256 < "$test_dir/random.dat" | cut -d' ' -f1)
+    actual_sum=$(sha256sum < "$test_dir/random.dat" | cut -d' ' -f1)
     if [ "$actual_sum" = "$expected_sum" ]; then
         log_pass "Large file content matches after upload"
     else
@@ -783,9 +783,9 @@ test_large_file_sequential_read() {
 
     log_info "Timing sequential read in 128KiB chunks"
     local start_ns end_ns elapsed_ms
-    start_ns=$(date +%s%N)
+    start_ns=$(python3 -c "import time; print(time.time_ns())")
     dd if="$test_dir/random.dat" of=/dev/null bs=128k 2>/dev/null
-    end_ns=$(date +%s%N)
+    end_ns=$(python3 -c "import time; print(time.time_ns())")
     elapsed_ms=$(((end_ns - start_ns) / 1000000))
     if [ "$elapsed_ms" -lt $((max_seconds * 1000)) ]; then
         log_pass "Sequential read of ${size_mib}MiB took ${elapsed_ms}ms (limit ${max_seconds}s)"
@@ -798,8 +798,8 @@ test_large_file_sequential_read() {
     printf 'PATCHED' | dd of="$local_copy" bs=1 seek="$patch_offset" conv=notrunc 2>/dev/null
     printf 'PATCHED' | dd of="$test_dir/random.dat" bs=1 seek="$patch_offset" conv=notrunc 2>/dev/null
     wait_for_sync
-    expected_sum=$(shasum -a 256 < "$local_copy" | cut -d' ' -f1)
-    actual_sum=$(shasum -a 256 < "$test_dir/random.dat" | cut -d' ' -f1)
+    expected_sum=$(sha256sum < "$local_copy" | cut -d' ' -f1)
+    actual_sum=$(sha256sum < "$test_dir/random.dat" | cut -d' ' -f1)
     if [ "$actual_sum" = "$expected_sum" ]; then
         log_pass "Partial overwrite of large file reads back correctly"
     else
@@ -883,11 +883,11 @@ test_drive_xattrs() {
     cp "$local_copy" "$file"
     wait_for_sync
     assert_xattr_equals "$file" user.gcsf.md5 \
-        "$(md5 -q < "$local_copy")" "user.gcsf.md5 matches local md5"
+        "$(python3 -c "import hashlib,sys; print(hashlib.md5(sys.stdin.buffer.read()).hexdigest())" < "$local_copy")" "user.gcsf.md5 matches local md5"
     assert_xattr_equals "$file" user.gcsf.sha1 \
-        "$(shasum -a 1 < "$local_copy" | cut -d' ' -f1)" "user.gcsf.sha1 matches local sha1"
+        "$(python3 -c "import hashlib,sys; print(hashlib.sha1(sys.stdin.buffer.read()).hexdigest())" < "$local_copy")" "user.gcsf.sha1 matches local sha1"
     assert_xattr_equals "$file" user.gcsf.sha256 \
-        "$(shasum -a 256 < "$local_copy" | cut -d' ' -f1)" "user.gcsf.sha256 matches local sha256"
+        "$(sha256sum < "$local_copy" | cut -d' ' -f1)" "user.gcsf.sha256 matches local sha256"
     assert_xattr_matches "$file" user.gcsf.id '^[A-Za-z0-9_-]{10,}$' "user.gcsf.id is a Drive id"
     assert_xattr_matches "$file" user.gcsf.mime_type '^[a-z]+/[^ ]+$' "user.gcsf.mime_type is a MIME type"
     assert_xattr_matches "$file" user.gcsf.owner '^[^@,]+@[^@,]+(,[^@,]+@[^@,]+)*$' "user.gcsf.owner is an email"
@@ -903,7 +903,7 @@ test_drive_xattrs() {
     printf 'PATCHED' | dd of="$file" bs=1 seek=1000 conv=notrunc 2>/dev/null
     wait_for_sync
     assert_xattr_equals "$file" user.gcsf.md5 \
-        "$(md5 -q < "$local_copy")" "user.gcsf.md5 follows content changes"
+        "$(python3 -c "import hashlib,sys; print(hashlib.md5(sys.stdin.buffer.read()).hexdigest())" < "$local_copy")" "user.gcsf.md5 follows content changes"
     assert_xattr_differs "$file" user.gcsf.revision "$revision" \
         "user.gcsf.revision changes with the content"
     assert_xattr_equals "$file" user.gcsf.id "$id" "user.gcsf.id is stable across content changes"
@@ -918,9 +918,9 @@ test_drive_xattrs() {
 }
 
 main() {
-    echo -e "${BLUE}================================================${NC}"
-    echo -e "${BLUE}  GCSF Comprehensive Filesystem Operations Test${NC}"
-    echo -e "${BLUE}================================================${NC}"
+    printf '%b\n' "${BLUE}================================================${NC}"
+    printf '%b\n' "${BLUE}  GCSF Comprehensive Filesystem Operations Test${NC}"
+    printf '%b\n' "${BLUE}================================================${NC}"
     echo ""
     echo "Mount point: $MOUNT_POINT"
     echo "Test directory: $TEST_DIR"
@@ -946,12 +946,12 @@ main() {
     test_drive_xattrs || true
 
     echo ""
-    echo -e "${BLUE}================================================${NC}"
-    echo -e "${BLUE}  Test Summary${NC}"
-    echo -e "${BLUE}================================================${NC}"
+    printf '%b\n' "${BLUE}================================================${NC}"
+    printf '%b\n' "${BLUE}  Test Summary${NC}"
+    printf '%b\n' "${BLUE}================================================${NC}"
     echo "Tests run:    $TESTS_RUN"
-    echo -e "Tests passed: ${GREEN}$TESTS_PASSED${NC}"
-    echo -e "Tests failed: ${RED}$TESTS_FAILED${NC}"
+    printf '%b\n' "Tests passed: ${GREEN}$TESTS_PASSED${NC}"
+    printf '%b\n' "Tests failed: ${RED}$TESTS_FAILED${NC}"
 
     if [ $TESTS_PASSED -gt 0 ]; then
         local pass_rate=$((TESTS_PASSED * 100 / (TESTS_PASSED + TESTS_FAILED)))
@@ -960,10 +960,10 @@ main() {
     echo ""
 
     if [ $TESTS_FAILED -eq 0 ]; then
-        echo -e "${GREEN}✓✓✓ All tests passed! GCSF is working correctly ✓✓✓${NC}"
+        printf '%b\n' "${GREEN}✓✓✓ All tests passed! GCSF is working correctly ✓✓✓${NC}"
         exit 0
     else
-        echo -e "${YELLOW}⚠ Some tests failed - see details above${NC}"
+        printf '%b\n' "${YELLOW}⚠ Some tests failed - see details above${NC}"
         exit 1
     fi
 }
