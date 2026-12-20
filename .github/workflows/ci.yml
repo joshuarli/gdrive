@@ -1,9 +1,10 @@
-name: rust-groundwork
+name: ci
 
 on:
   pull_request:
   push:
     branches: [master]
+  workflow_dispatch:
 
 permissions: {}
 
@@ -19,7 +20,7 @@ jobs:
   linux:
     name: Static Linux musl (${{ matrix.arch }}, native)
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 8
+    timeout-minutes: 15
     permissions:
       contents: read
     strategy:
@@ -34,29 +35,20 @@ jobs:
           persist-credentials: false
       - name: Fetch crates
         run: make fetch-ci
-      - name: Run Rust tests and verify static artifact
+      - name: Test and verify the static binary
         run: make test-ci
 
   macos:
-    name: macOS arm64 baseline
+    name: macOS arm64
+    # The release workflow runs the same checks. Dispatch this to run them sooner.
+    if: github.event_name == 'workflow_dispatch'
     runs-on: xcode-27
-    timeout-minutes: 8
+    timeout-minutes: 15
     permissions:
       contents: read
     steps:
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
-      - name: Test the Rust binary without Swift or FUSE
-        run: |
-          test "$(uname -m)" = arm64
-          cargo fetch --locked
-          export CARGO_NET_OFFLINE=true
-          make rust-fmt rust-test rust-lint rust-build
-          target/release/gcsf --version
-          linked="$(otool -L target/release/gcsf)"
-          printf '%s\n' "$linked"
-          if printf '%s\n' "$linked" | grep -Eiq 'libswift|fuse'; then
-            echo "Rust preview unexpectedly links Swift or a filesystem adapter" >&2
-            exit 1
-          fi
+      - name: Test and verify the native binary
+        run: make lint test release && sh scripts/verify-macos.sh target/release/gdrive

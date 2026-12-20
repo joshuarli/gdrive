@@ -56,11 +56,23 @@ impl Receipt {
     pub fn object(&self) -> Identity {
         self.object
     }
+
+    pub fn intent(&self) -> &Intent {
+        &self.intent
+    }
+
+    pub fn is_complete(&self) -> bool {
+        self.complete
+    }
+
+    /// Whether this unfinished receipt continues an upload of `object` to `intent`.
+    pub fn continues(&self, intent: &Intent, object: Identity) -> bool {
+        !self.complete && self.intent == *intent && self.object == object
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {
-    EmptyUnsupported,
     InvalidIntent,
     AuthorizationRequired,
     /// Quota exhausted: fatal, not retryable. Mirrors rclone's
@@ -153,18 +165,6 @@ pub fn prepare_with(
     };
     store.save(&receipt).map_err(|_| Error::Checkpoint)?;
     Ok(receipt)
-}
-
-/// Prepare a stable-ID replacement: hash the source, then record a
-/// receipt pinned to the existing object ID. No media is written yet.
-pub fn prepare_update(
-    store: &mut impl Checkpoint,
-    intent: Intent,
-    id: String,
-    source: &mut (impl Read + Seek),
-) -> Result<Receipt, Error> {
-    let object = identity(source)?;
-    prepare_update_with(store, intent, id, object)
 }
 
 /// Record a stable-ID replacement receipt from a precomputed identity.
@@ -391,10 +391,5 @@ fn valid_intent(intent: &Intent) -> bool {
     !intent.scope.is_empty()
         && !intent.scope.chars().any(char::is_control)
         && valid_id(&intent.parent)
-        && !intent.name.is_empty()
-        && !matches!(intent.name.as_str(), "." | "..")
-        && !intent
-            .name
-            .chars()
-            .any(|c| c.is_control() || matches!(c, '/' | '\\'))
+        && crate::uri::valid_segment(&intent.name)
 }

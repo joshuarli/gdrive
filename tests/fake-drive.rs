@@ -1,8 +1,8 @@
-use gcsf::drive::{Drive, Error, Get, Kind, Response, Root, Transport};
-use gcsf::uri::DriveUri;
+use gdrive::drive::{Drive, Error, File, Get, Response, Root, Transport};
+use gdrive::uri::DriveUri;
 use serde_json::{Value, json};
 use std::collections::VecDeque;
-use std::io::{self, Cursor, Read};
+use std::io::{self, Cursor};
 
 const BYTES: &[u8] = b"synthetic archive\x00\xff\n";
 const SHA: &str = "25dc31dae71bf152beeba3b49a7f4e2ac347d366531e1e2b99bb9c7ed530015a";
@@ -81,7 +81,7 @@ fn folder() -> Value {
 
 fn archive() -> Value {
     json!({
-        "id":"archive-id", "name":"josh's archive", "parents":["root-id"], "trashed":false,
+        "id":"archive-id", "name":"june's archive", "parents":["root-id"], "trashed":false,
         "mimeType":"application/octet-stream", "size":BYTES.len().to_string(), "sha256Checksum":SHA
     })
 }
@@ -95,7 +95,13 @@ fn root_metadata() -> Exchange {
 }
 
 fn archive_uri() -> DriveUri {
-    DriveUri::parse("drive://archives/josh%27s%20archive").unwrap()
+    DriveUri::parse("drive://archives/june%27s%20archive").unwrap()
+}
+
+fn download(drive: &mut Drive<Fake>, stage: &mut Vec<u8>) -> Result<File, Error> {
+    let file = drive.stat(&root(), &archive_uri())?;
+    drive.download_file(&file, stage)?;
+    Ok(file)
 }
 
 fn select(value: Value) -> Exchange {
@@ -103,7 +109,7 @@ fn select(value: Value) -> Exchange {
         "/drive/v3/files",
         vec![(
             "q",
-            "'root-id' in parents and trashed = false and name = 'josh\\'s archive'",
+            "'root-id' in parents and trashed = false and name = 'june\\'s archive'",
         )],
         value,
     )
@@ -116,7 +122,6 @@ fn list_consumes_empty_intermediate_page_and_orders_by_name() {
     other["name"] = json!("a first archive");
     let q = ("q", "'root-id' in parents and trashed = false");
     let mut drive = Drive::new(Fake(VecDeque::from([
-        root_metadata(),
         receipt(
             "/drive/v3/files",
             vec![q],
@@ -134,7 +139,7 @@ fn list_consumes_empty_intermediate_page_and_orders_by_name() {
         ),
     ])));
     let result = drive
-        .list(&root(), &DriveUri::parse("drive://archives/").unwrap())
+        .children_of("root-id")
         .unwrap();
     assert_eq!(
         result.iter().map(|f| f.id.as_str()).collect::<Vec<_>>(),
@@ -203,13 +208,12 @@ fn download_verifies_complete_media_and_refuses_wrong_bytes_size_and_status() {
                 bytes: body,
             },
         ])));
-        let mut stage = Cursor::new(Vec::new());
-        let result = drive.download(&root(), &archive_uri(), &mut stage);
+        let mut stage = Vec::new();
+        let result = download(&mut drive, &mut stage);
         assert_eq!(result.as_ref().map(|_| ()).map_err(Clone::clone), expected);
         if let Ok(file) = result {
-            assert_eq!(file.kind, Kind::Binary);
             assert_eq!(file.bytes, Some(BYTES.len() as u64));
-            assert_eq!(stage.into_inner(), BYTES);
+            assert_eq!(stage, BYTES);
         }
     }
 }
@@ -238,8 +242,8 @@ fn md5_only_object_downloads_verified_by_md5() {
             bytes: BYTES.to_vec(),
         },
     ])));
-    let mut stage = Cursor::new(Vec::new());
-    let file = drive.download(&root(), &archive_uri(), &mut stage).unwrap();
+    let mut stage = Vec::new();
+    let file = download(&mut drive, &mut stage).unwrap();
     assert_eq!(
         file.md5,
         Some([
@@ -247,7 +251,7 @@ fn md5_only_object_downloads_verified_by_md5() {
             0x59, 0x59
         ])
     );
-    assert_eq!(stage.into_inner(), BYTES);
+    assert_eq!(stage, BYTES);
 }
 
 #[test]
@@ -274,9 +278,9 @@ fn md5_fallback_rejects_wrong_bytes_and_sha256_wins_when_present() {
             bytes: corrupt,
         },
     ])));
-    let mut stage = Cursor::new(Vec::new());
+    let mut stage = Vec::new();
     assert_eq!(
-        drive.download(&root(), &archive_uri(), &mut stage),
+        download(&mut drive, &mut stage),
         Err(Error::Integrity)
     );
 
@@ -296,9 +300,9 @@ fn md5_fallback_rejects_wrong_bytes_and_sha256_wins_when_present() {
             bytes: BYTES.to_vec(),
         },
     ])));
-    let mut stage = Cursor::new(Vec::new());
-    assert!(drive.download(&root(), &archive_uri(), &mut stage).is_ok());
-    assert_eq!(stage.into_inner(), BYTES);
+    let mut stage = Vec::new();
+    assert!(download(&mut drive, &mut stage).is_ok());
+    assert_eq!(stage, BYTES);
 }
 
 #[test]
@@ -316,12 +320,12 @@ fn no_download_without_a_strong_digest_or_for_native_docs() {
             select(json!({"files":[metadata]})),
             receipt("/drive/v3/files/archive-id", vec![], metadata),
         ])));
-        let mut stage = Cursor::new(Vec::new());
+        let mut stage = Vec::new();
         assert_eq!(
-            drive.download(&root(), &archive_uri(), &mut stage),
+            download(&mut drive, &mut stage),
             Err(expected)
         );
-        assert_eq!(stage.read(&mut [0]).unwrap(), 0);
+        assert!(stage.is_empty());
     }
 }
 
@@ -329,7 +333,6 @@ fn no_download_without_a_strong_digest_or_for_native_docs() {
 fn pagination_that_cycles_is_a_failure_not_a_partial_success() {
     let q = ("q", "'root-id' in parents and trashed = false");
     let mut drive = Drive::new(Fake(VecDeque::from([
-        root_metadata(),
         receipt(
             "/drive/v3/files",
             vec![q],
@@ -342,7 +345,7 @@ fn pagination_that_cycles_is_a_failure_not_a_partial_success() {
         ),
     ])));
     assert_eq!(
-        drive.list(&root(), &DriveUri::parse("drive://archives/").unwrap()),
+        drive.children_of("root-id"),
         Err(Error::Malformed)
     );
 }

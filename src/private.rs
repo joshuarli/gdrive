@@ -1,0 +1,168 @@
+//! Owner-only directories and files. Everything is created 0700 or 0600,
+//! opened without following a final symlink, and replaced atomically.
+
+use rustix::fd::OwnedFd;
+use rustix::fs::{
+    AtFlags, FileType, FlockOperation, Mode, OFlags, flock, fstat, fsync, open, openat, renameat,
+    unlinkat,
+};
+use rustix::io::Errno;
+use rustix::process::geteuid;
+use std::fs::{DirBuilder, File};
+use std::io::{self, Read, Write};
+use std::os::unix::fs::DirBuilderExt;
+use std::path::Path;
+
+const OWNER_DIR: Mode = Mode::from_bits_retain(0o700);
+const OWNER_FILE: Mode = Mode::from_bits_retain(0o600);
+
+pub struct PrivateDir {
+    fd: OwnedFd,
+}
+
+/// Released when dropped.
+pub struct Lock {
+    _fd: OwnedFd,
+}
+
+impl PrivateDir {
+    /// Create the directory and any missing parents, all owner-only.
+    pub fn create(path: &Path) -> io::Result<Self> {
+        DirBuilder::new().recursive(true).mode(0o700).create(path)?;
+        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            File::open(parent)?.sync_all()?;
+        }
+        Self::open(path)?.ok_or_else(|| io::ErrorKind::NotFound.into())
+    }
+
+    /// Open an existing directory. Returns `None` when it does not exist.
+    pub fn open(path: &Path) -> io::Result<Option<Self>> {
+        let name = path
+            .components()
+            .collect::<std::path::PathBuf>();
+        let fd = match open(
+            &name,
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        ) {
+            Ok(fd) => fd,
+            Err(Errno::NOENT) => return Ok(None),
+            Err(e) => return Err(e.into()),
+        };
+        check_access(&fd, true)?;
+        Ok(Some(Self { fd }))
+    }
+
+    pub fn read(&self, name: &str, max: usize) -> io::Result<Option<Vec<u8>>> {
+        let Some(fd) = self.existing(name)? else {
+            return Ok(None);
+        };
+        let mut bytes = Vec::new();
+        File::from(fd)
+            .take(max as u64 + 1)
+            .read_to_end(&mut bytes)?;
+        if bytes.len() > max {
+            return Err(invalid("private file exceeds its size limit"));
+        }
+        Ok(Some(bytes))
+    }
+
+    /// Atomically replace `name`. The caller must hold this directory's lock,
+    /// because the staging name is fixed.
+    pub fn replace(&self, name: &str, bytes: &[u8]) -> io::Result<()> {
+        let staging = format!(".{name}.next");
+        if self.existing(&staging)?.is_some() {
+            unlinkat(&self.fd, &staging, AtFlags::empty())?;
+        }
+        let fd = openat(
+            &self.fd,
+            &staging,
+            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            OWNER_FILE,
+        )?;
+        check_access(&fd, false)?;
+        let mut file = File::from(fd);
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        renameat(&self.fd, &staging, &self.fd, name)?;
+        fsync(&self.fd)?;
+        Ok(())
+    }
+
+    pub fn remove(&self, name: &str) -> io::Result<()> {
+        if self.existing(name)?.is_some() {
+            unlinkat(&self.fd, name, AtFlags::empty())?;
+            fsync(&self.fd)?;
+        }
+        Ok(())
+    }
+
+    /// Wait for the exclusive lock.
+    pub fn lock(&self, name: &str) -> io::Result<Lock> {
+        self.acquire(name, FlockOperation::LockExclusive)
+    }
+
+    /// Take the exclusive lock, or fail with `WouldBlock` when another process holds it.
+    pub fn try_lock(&self, name: &str) -> io::Result<Lock> {
+        self.acquire(name, FlockOperation::NonBlockingLockExclusive)
+    }
+
+    fn acquire(&self, name: &str, operation: FlockOperation) -> io::Result<Lock> {
+        let fd = openat(
+            &self.fd,
+            name,
+            OFlags::RDWR
+                | OFlags::CREATE
+                | OFlags::NONBLOCK
+                | OFlags::NOFOLLOW
+                | OFlags::CLOEXEC,
+            OWNER_FILE,
+        )?;
+        check_access(&fd, false)?;
+        loop {
+            match flock(&fd, operation) {
+                Ok(()) => return Ok(Lock { _fd: fd }),
+                Err(Errno::INTR) => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
+    }
+
+    fn existing(&self, name: &str) -> io::Result<Option<OwnedFd>> {
+        match openat(
+            &self.fd,
+            name,
+            OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        ) {
+            Ok(fd) => {
+                check_access(&fd, false)?;
+                Ok(Some(fd))
+            }
+            Err(Errno::NOENT) => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+}
+
+fn check_access(fd: &OwnedFd, dir: bool) -> io::Result<()> {
+    let info = fstat(fd)?;
+    let typ = FileType::from_raw_mode(info.st_mode);
+    let mode = Mode::from_raw_mode(info.st_mode);
+    let valid = if dir {
+        typ == FileType::Directory && mode == OWNER_DIR
+    } else {
+        typ == FileType::RegularFile && mode == OWNER_FILE && info.st_nlink == 1
+    };
+    if !valid || info.st_uid != geteuid().as_raw() {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "path is not private and owner-controlled",
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn invalid(message: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message)
+}

@@ -3,18 +3,20 @@
 pub mod auth;
 pub mod backend;
 pub mod cli;
-pub mod config;
 pub mod copy;
 pub mod drive;
 pub mod http;
+mod migrate;
+mod private;
+pub mod profile;
 pub mod publish;
+mod transfer;
 pub mod upload;
 pub mod uri;
 
 use std::path::PathBuf;
 use uri::DriveUri;
 
-/// A locally parsed operation, not a resolved or executable transfer plan.
 #[derive(Clone)]
 pub enum Command {
     List(DriveUri),

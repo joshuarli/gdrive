@@ -1,8 +1,8 @@
-use gcsf::drive::{Drive, Get, Response, Root, Transport};
-use gcsf::upload::{
+use gdrive::drive::{Drive, Get, Response, Root, Transport};
+use gdrive::upload::{
     Ack, CHUNK, Checkpoint, Error, Identity, Intent, Provider, Receipt, Verified, prepare, resume,
 };
-use gcsf::uri::DriveUri;
+use gdrive::uri::DriveUri;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::io::{self, Cursor};
@@ -203,7 +203,7 @@ fn lost_chunk_resumes_then_verified_readback_restores_original_bytes() {
     let root = Root::new("archives".into(), "root-id".into()).unwrap();
     assert_eq!(
         drive
-            .list(&root, &DriveUri::parse("drive://archives/").unwrap())
+            .children_of("root-id")
             .unwrap()[0]
             .id,
         verified.id
@@ -214,7 +214,8 @@ fn lost_chunk_resumes_then_verified_readback_restores_original_bytes() {
         Some(data.len() as u64)
     );
     let mut restored = Vec::new();
-    drive.download(&root, &uri, &mut restored).unwrap();
+    let file = drive.stat(&root, &uri).unwrap();
+    drive.download_file(&file, &mut restored).unwrap();
     assert_eq!(restored, data);
 }
 
@@ -358,14 +359,14 @@ fn impossible_ack_or_mismatched_final_digest_never_reports_success() {
 #[cfg(unix)]
 mod disk {
     use super::*;
-    use gcsf::upload::disk::DiskCheckpoint;
+    use gdrive::upload::disk::DiskCheckpoint;
     use std::fs::{self, OpenOptions};
     use std::io::Write;
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt, symlink};
     use std::path::Path;
     use std::process::Command;
 
-    const CHILD_DIR: &str = "GCSF_TEST_CHILD_RECEIPT_DIR";
+    const CHILD_DIR: &str = "GDRIVE_TEST_CHILD_RECEIPT_DIR";
 
     #[test]
     fn disk_upload_child() {
@@ -440,7 +441,7 @@ mod disk {
             .write(true)
             .create_new(true)
             .mode(0o600)
-            .open(state.join(".upload-receipt.next"))
+            .open(state.join(".upload-receipt.json.next"))
             .unwrap()
             .write_all(b"unpublished")
             .unwrap();
@@ -448,7 +449,7 @@ mod disk {
         assert!(resume(&mut provider, &mut store, &mut receipt, &intent, &mut local).is_ok());
         assert_eq!(provider.committed_starts, vec![(2 * CHUNK) as u64]);
         assert_eq!(provider.archives.unwrap().1, bytes);
-        assert!(!state.join(".upload-receipt.next").exists());
+        assert!(!state.join(".upload-receipt.json.next").exists());
         drop(store);
         assert_eq!(
             DiskCheckpoint::open(&state)
@@ -494,122 +495,4 @@ mod disk {
         );
         assert_eq!(fs::read(&foreign).unwrap(), b"outside sentinel");
     }
-}
-
-#[cfg(unix)]
-#[test]
-fn cli_dispatch_lists_stats_and_publishes_only_verified_fake_media() {
-    use gcsf::Command;
-    use gcsf::cli::{Backend, Failure, Request, Success, run};
-    use serde_json::Value;
-    use std::ffi::OsString;
-    use std::fs;
-
-    struct Offline {
-        drive: Drive<Fake>,
-        root: Root,
-    }
-    impl Backend for Offline {
-        fn execute(&mut self, request: Request) -> Result<Success, Failure> {
-            assert_eq!(request.profile.as_deref(), Some("personal"));
-            if request.dry_run || request.overwrite {
-                return Err(Failure::Drive(gcsf::drive::Error::Rejected));
-            }
-            let map = Failure::Drive;
-            match request.command {
-                Command::List(uri) => self
-                    .drive
-                    .list(&self.root, &uri)
-                    .map(Success::List)
-                    .map_err(map),
-                Command::Stat(uri) => self
-                    .drive
-                    .stat(&self.root, &uri)
-                    .map(Success::Stat)
-                    .map_err(map),
-                Command::Download(uri, target) => {
-                    let local_io = |_| Failure::Drive(gcsf::drive::Error::Io);
-                    let parent = target.parent().unwrap();
-                    let mut stage = tempfile::NamedTempFile::new_in(parent).map_err(local_io)?;
-                    let file = self
-                        .drive
-                        .download(&self.root, &uri, &mut stage)
-                        .map_err(map)?;
-                    stage.as_file().sync_all().map_err(local_io)?;
-                    stage.persist_noclobber(target).map_err(|error| {
-                        if error.error.kind() == io::ErrorKind::AlreadyExists {
-                            Failure::Drive(gcsf::drive::Error::Scope)
-                        } else {
-                            Failure::Drive(gcsf::drive::Error::Io)
-                        }
-                    })?;
-                    Ok(Success::Copy(file))
-                }
-                Command::Upload(..) | Command::Sync(..) => Err(Failure::Unavailable),
-            }
-        }
-    }
-
-    fn invoke(backend: &mut Offline, args: &[&str], expected: u8) -> Value {
-        let mut out = Vec::new();
-        let mut err = Vec::new();
-        let code = run(
-            args.iter().map(OsString::from),
-            &mut out,
-            &mut err,
-            false,
-            backend,
-        )
-        .unwrap();
-        assert_eq!(
-            code,
-            expected,
-            "{args:?}: {}",
-            String::from_utf8_lossy(&out)
-        );
-        assert!(err.is_empty());
-        serde_json::from_slice(&out).unwrap()
-    }
-
-    let data = snapshot();
-    let mut provider = Fake::default();
-    let mut store = Memory::default();
-    let mut source = Cursor::new(data.clone());
-    let intent = intent();
-    let mut receipt = prepare(&mut provider, &mut store, intent.clone(), &mut source).unwrap();
-    let verified = resume(
-        &mut provider,
-        &mut store,
-        &mut receipt,
-        &intent,
-        &mut source,
-    )
-    .unwrap();
-
-    let root = Root::new("archives".into(), "root-id".into()).unwrap();
-    let uri = "drive://archives/snapshot.bin";
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("restored.bin");
-
-    let mut backend = Offline {
-        drive: Drive::new(provider),
-        root,
-    };
-    assert_eq!(
-        invoke(
-            &mut backend,
-            &["ls", "drive://archives/", "--profile", "personal"],
-            0
-        )["result"][0]["id"],
-        verified.id
-    );
-    assert_eq!(
-        invoke(&mut backend, &["stat", uri, "--profile", "personal"], 0)["result"]["bytes"],
-        data.len()
-    );
-    let download = ["cp", uri, target.to_str().unwrap(), "--profile", "personal"];
-    assert_eq!(invoke(&mut backend, &download, 0)["outcome"], "verified");
-    assert_eq!(fs::read(&target).unwrap(), data);
-    assert_eq!(invoke(&mut backend, &download, 6)["outcome"], "failed");
-    assert_eq!(fs::read(&target).unwrap(), data);
 }

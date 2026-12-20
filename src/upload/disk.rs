@@ -1,107 +1,52 @@
-//! Private, single-writer Unix receipt storage for the resumable upload core.
+//! Private, single-writer receipt storage for the resumable upload core.
 
 use super::{Checkpoint, Identity, Intent, Receipt};
-use rustix::fd::OwnedFd;
-use rustix::fs::{
-    AtFlags, FileType, FlockOperation, Mode, OFlags, flock, fstat, fsync, mkdirat, open, openat,
-    renameat, unlinkat,
-};
-use rustix::io::Errno;
-use rustix::process::geteuid;
+use crate::private::{Lock, PrivateDir, invalid};
 use serde_json::{Value, json};
-use std::fs::File;
-use std::io::{self, Read, Write};
-use std::path::Path;
+use std::io;
+use std::path::{Path, PathBuf};
 
 const RECORD: &str = "upload-receipt.json";
-const TEMP: &str = ".upload-receipt.next";
 const LOCK: &str = ".upload-receipt.lock";
 const MAX: usize = 16 * 1024;
-const OWNER_DIR: Mode = Mode::from_bits_retain(0o700);
-const OWNER_FILE: Mode = Mode::from_bits_retain(0o600);
 
 /// Holds a lock until dropped. Use one private state directory per upload.
 /// Its parent must be a trusted local directory, never a writable shared mount.
 pub struct DiskCheckpoint {
-    dir: OwnedFd,
-    _lock: OwnedFd,
+    path: PathBuf,
+    dir: PrivateDir,
+    _lock: Lock,
 }
 
 impl DiskCheckpoint {
     pub fn open(path: &Path) -> io::Result<Self> {
-        let name = path
-            .file_name()
-            .ok_or_else(|| invalid("expected a named receipt directory"))?;
-        let parent = path
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or(Path::new("."));
-        let anchor = open(
-            parent,
-            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
-            Mode::empty(),
-        )?;
-        match mkdirat(&anchor, name, OWNER_DIR) {
-            Ok(()) => fsync(&anchor)?,
-            Err(Errno::EXIST) => {}
-            Err(e) => return Err(e.into()),
-        }
-        let dir = openat(
-            &anchor,
-            name,
-            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-            Mode::empty(),
-        )?;
-        check_access(&dir, true)?;
-        let lock = openat(
-            &dir,
-            LOCK,
-            OFlags::RDWR | OFlags::CREATE | OFlags::NONBLOCK | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-            OWNER_FILE,
-        )?;
-        check_access(&lock, false)?;
-        flock(&lock, FlockOperation::NonBlockingLockExclusive)?;
-        Ok(Self { dir, _lock: lock })
+        let dir = PrivateDir::create(path)?;
+        let lock = dir.try_lock(LOCK)?;
+        Ok(Self {
+            path: path.to_owned(),
+            dir,
+            _lock: lock,
+        })
     }
 
     pub fn load(&self) -> io::Result<Option<Receipt>> {
-        let Some(fd) = self.existing(RECORD)? else {
-            return Ok(None);
-        };
-        let mut bytes = Vec::new();
-        File::from(fd)
-            .take((MAX + 1) as u64)
-            .read_to_end(&mut bytes)?;
-        if bytes.len() > MAX {
-            return Err(invalid("receipt exceeds size limit"));
-        }
-        decode(&bytes).map(Some)
+        self.dir
+            .read(RECORD, MAX)?
+            .map(|bytes| decode(&bytes))
+            .transpose()
     }
 
-    /// Discard the stored receipt under the exclusive lock. Used when a
-    /// destination's admission changes identity (create -> replace),
-    /// so the next `save` starts from a clean record.
+    /// Discard the stored receipt under the exclusive lock.
     pub fn reset(&mut self) -> io::Result<()> {
-        if self.existing(RECORD)?.is_some() {
-            unlinkat(&self.dir, RECORD, AtFlags::empty())?;
-            fsync(&self.dir)?;
-        }
-        Ok(())
+        self.dir.remove(RECORD)
     }
 
-    fn existing(&self, name: &str) -> io::Result<Option<OwnedFd>> {
-        let fd = match openat(
-            &self.dir,
-            name,
-            OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-            Mode::empty(),
-        ) {
-            Ok(fd) => fd,
-            Err(Errno::NOENT) => return Ok(None),
-            Err(e) => return Err(e.into()),
-        };
-        check_access(&fd, false)?;
-        Ok(Some(fd))
+    /// Remove the checkpoint once its upload is verified. A writer that raced
+    /// for the old lock fails its next save instead of sharing this state.
+    pub fn finish(mut self) -> io::Result<()> {
+        self.reset()?;
+        self.dir.remove(LOCK)?;
+        std::fs::remove_dir(&self.path)
     }
 }
 
@@ -121,11 +66,6 @@ impl Checkpoint for DiskCheckpoint {
             return Err(invalid("receipt exceeds size limit"));
         }
         decode(&bytes)?;
-        // A fixed temporary name is safe under the exclusive directory lock.
-        // Remove only a private regular stale file, never a symlink or other type.
-        if self.existing(TEMP)?.is_some() {
-            unlinkat(&self.dir, TEMP, AtFlags::empty())?;
-        }
         if let Some(previous) = self.load()?
             && (previous.intent != receipt.intent
                 || previous.id != receipt.id
@@ -136,38 +76,8 @@ impl Checkpoint for DiskCheckpoint {
                 "receipt belongs to another upload",
             ));
         }
-        let fd = openat(
-            &self.dir,
-            TEMP,
-            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-            OWNER_FILE,
-        )?;
-        check_access(&fd, false)?;
-        let mut temp = File::from(fd);
-        temp.write_all(&bytes)?;
-        temp.sync_all()?;
-        renameat(&self.dir, TEMP, &self.dir, RECORD)?;
-        fsync(&self.dir)?;
-        Ok(())
+        self.dir.replace(RECORD, &bytes)
     }
-}
-
-fn check_access(fd: &OwnedFd, dir: bool) -> io::Result<()> {
-    let info = fstat(fd)?;
-    let typ = FileType::from_raw_mode(info.st_mode);
-    let mode = Mode::from_raw_mode(info.st_mode);
-    let valid = if dir {
-        typ == FileType::Directory && mode == OWNER_DIR
-    } else {
-        typ == FileType::RegularFile && mode == OWNER_FILE && info.st_nlink == 1
-    };
-    if !valid || info.st_uid != geteuid().as_raw() {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "receipt path is not private and owner-controlled",
-        ));
-    }
-    Ok(())
 }
 
 fn decode(bytes: &[u8]) -> io::Result<Receipt> {
@@ -234,10 +144,6 @@ fn decode(bytes: &[u8]) -> io::Result<Receipt> {
     })
 }
 
-fn invalid(message: &'static str) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, message)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -260,7 +166,7 @@ mod tests {
                 "upload::disk::tests::lock_child_opener",
                 "--test-threads=1",
             ])
-            .env("GCSF_LOCK_CHILD_PATH", path)
+            .env("GDRIVE_LOCK_CHILD_PATH", path)
             .status()
             .unwrap();
         status.success()
@@ -269,7 +175,7 @@ mod tests {
     #[test]
     fn lock_child_opener() {
         // Runs as a child process only; the parent test sets the path.
-        let Ok(path) = std::env::var("GCSF_LOCK_CHILD_PATH") else {
+        let Ok(path) = std::env::var("GDRIVE_LOCK_CHILD_PATH") else {
             return;
         };
         assert!(DiskCheckpoint::open(Path::new(&path)).is_ok());

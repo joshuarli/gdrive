@@ -1,20 +1,13 @@
 //! OAuth 2.0 authorization code flow with PKCE (S256) against a loopback
-//! callback, plus a private, atomic token store and refresh.
-//!
-//! No credential value is ever printed: tokens live only in the
-//! `TokenStore` and in the `Authorization` header. The store format is
-//! versioned JSON, owner-only (0700 directory, 0600 files, no-follow
-//! opens), and replacement is atomic — a failed login or refresh never
-//! destroys the previous token.
+//! callback, and token refresh. No credential value is ever printed.
 
 use getrandom::fill as getrandom_fill;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+use std::fmt;
 use std::io::{self, Read, Write};
 use std::net::TcpListener;
-use std::path::{Path, PathBuf};
-use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub const AUTH_URL: &str = "https://accounts.google.com/o/oauth2/v2/auth";
 pub const TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
@@ -26,14 +19,20 @@ pub const SCOPE: &str = "openid email https://www.googleapis.com/auth/drive.file
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AuthError {
     Io(io::ErrorKind),
-    Usage,
+    /// The OAuth client document is missing or is not a client document.
+    Client,
     Timeout,
     Callback,
     StateMismatch,
     Denied,
-    Invalid,
-    RefreshFailed,
-    NoToken,
+    /// Google could not be reached, or asked for a later retry.
+    Network,
+    /// Google refused the grant.
+    Refused,
+    /// Google returned no verified account identity or no refresh token.
+    Unidentified,
+    /// The profile belongs to another Google account.
+    AccountMismatch,
 }
 
 impl From<io::Error> for AuthError {
@@ -96,31 +95,60 @@ pub fn authorization_url(
     )
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A refreshable Google authorization.
+#[derive(Clone, PartialEq, Eq)]
 pub struct Token {
     pub access: String,
-    pub refresh: Option<String>,
-    pub expires_at: Option<Instant>,
+    pub refresh: String,
+    /// Unix seconds. `None` means unknown, and forces a refresh.
+    pub expires_at: Option<u64>,
     pub scope: String,
-    pub account: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+impl Token {
+    pub fn is_fresh(&self) -> bool {
+        self.expires_at
+            .is_some_and(|expires| expires > unix_now() + 30)
+    }
+}
+
+impl fmt::Debug for Token {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Token")
+            .field("expires_at", &self.expires_at)
+            .field("scope", &self.scope)
+            .finish_non_exhaustive()
+    }
+}
+
+fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs())
+}
+
+#[derive(Clone, PartialEq, Eq)]
 pub struct ClientCreds {
     pub client_id: String,
     pub client_secret: Option<String>,
     pub project_id: Option<String>,
 }
 
+impl fmt::Debug for ClientCreds {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ClientCreds").finish_non_exhaustive()
+    }
+}
+
 impl ClientCreds {
     /// Parse a downloaded Desktop-app OAuth client JSON. Installers use
     /// `installed`, web/CI use `web`.
     pub fn from_client_json(text: &str) -> Result<Self, AuthError> {
-        let value: Value = serde_json::from_str(text).map_err(|_| AuthError::Invalid)?;
+        let value: Value = serde_json::from_str(text).map_err(|_| AuthError::Client)?;
         let node = ["installed", "web"]
             .iter()
             .find_map(|k| value.get(*k))
-            .ok_or(AuthError::Invalid)?;
+            .ok_or(AuthError::Client)?;
         let str_field = |key: &str| {
             node.get(key)
                 .and_then(Value::as_str)
@@ -128,267 +156,11 @@ impl ClientCreds {
                 .map(str::to_owned)
         };
         Ok(Self {
-            client_id: str_field("client_id").ok_or(AuthError::Invalid)?,
+            client_id: str_field("client_id").ok_or(AuthError::Client)?,
             client_secret: str_field("client_secret"),
             project_id: str_field("project_id"),
         })
     }
-}
-
-/// Persists one profile's token, atomically and privately.
-pub trait TokenStore {
-    fn load(&self) -> io::Result<Option<Token>>;
-    fn save(&self, token: &Token) -> io::Result<()>;
-    fn clear(&self) -> io::Result<()>;
-}
-
-/// In-memory store for tests and ephemeral callers.
-#[derive(Default)]
-pub struct MemoryTokenStore {
-    token: Mutex<Option<Token>>,
-}
-
-impl TokenStore for MemoryTokenStore {
-    fn load(&self) -> io::Result<Option<Token>> {
-        self.token
-            .lock()
-            .map(|guard| guard.clone())
-            .map_err(|_| io::Error::other("token store lock poisoned"))
-    }
-    fn save(&self, token: &Token) -> io::Result<()> {
-        self.token
-            .lock()
-            .map(|mut guard| *guard = Some(token.clone()))
-            .map_err(|_| io::Error::other("token store lock poisoned"))
-    }
-    fn clear(&self) -> io::Result<()> {
-        self.token
-            .lock()
-            .map(|mut guard| *guard = None)
-            .map_err(|_| io::Error::other("token store lock poisoned"))
-    }
-}
-
-#[cfg(unix)]
-pub mod disk {
-    use super::*;
-    use rustix::fd::OwnedFd;
-    use rustix::fs::{
-        AtFlags, FileType, Mode, OFlags, fsync, mkdirat, open, openat, renameat, unlinkat,
-    };
-    use rustix::io::Errno;
-    use rustix::process::geteuid;
-    use std::fs::File;
-
-    const RECORD: &str = "token.json";
-    const TEMP: &str = ".token.next";
-    const MAX: usize = 16 * 1024;
-    const OWNER_DIR: Mode = Mode::from_bits_retain(0o700);
-    const OWNER_FILE: Mode = Mode::from_bits_retain(0o600);
-
-    pub struct DiskTokenStore {
-        dir: OwnedFd,
-    }
-
-    impl DiskTokenStore {
-        pub fn open(path: &Path) -> io::Result<Self> {
-            let name = path
-                .file_name()
-                .ok_or_else(|| invalid("expected a named token directory"))?;
-            let parent = path
-                .parent()
-                .filter(|p| !p.as_os_str().is_empty())
-                .unwrap_or(Path::new("."));
-            // Create the profile tree parents (e.g. ~/.gcsf/profiles/)
-            // privately before the leaf mkdirat; the leaf anchor open
-            // below requires the parent to already exist.
-            if !parent.as_os_str().is_empty() {
-                std::fs::create_dir_all(parent)?;
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt;
-                    let _ =
-                        std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
-                }
-            }
-            let anchor = open(
-                parent,
-                OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
-                Mode::empty(),
-            )?;
-            match mkdirat(&anchor, name, OWNER_DIR) {
-                Ok(()) => fsync(&anchor)?,
-                Err(Errno::EXIST) => {}
-                Err(e) => return Err(e.into()),
-            }
-            let dir = openat(
-                &anchor,
-                name,
-                OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-                Mode::empty(),
-            )?;
-            check_access(&dir, true)?;
-            Ok(Self { dir })
-        }
-
-        fn existing(&self, name: &str) -> io::Result<Option<OwnedFd>> {
-            match openat(
-                &self.dir,
-                name,
-                OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-                Mode::empty(),
-            ) {
-                Ok(fd) => {
-                    check_access(&fd, false)?;
-                    Ok(Some(fd))
-                }
-                Err(Errno::NOENT) => Ok(None),
-                Err(e) => Err(e.into()),
-            }
-        }
-    }
-
-    impl TokenStore for DiskTokenStore {
-        fn load(&self) -> io::Result<Option<Token>> {
-            let Some(fd) = self.existing(RECORD)? else {
-                return Ok(None);
-            };
-            let mut bytes = Vec::new();
-            File::from(fd)
-                .take((MAX + 1) as u64)
-                .read_to_end(&mut bytes)?;
-            if bytes.len() > MAX {
-                return Err(invalid("token exceeds size limit"));
-            }
-            decode(&bytes).map(Some)
-        }
-
-        fn save(&self, token: &Token) -> io::Result<()> {
-            // Store an absolute epoch expiry, not a relative duration:
-            // decoding must not recompute it from the load time.
-            let expires_epoch = token.expires_at.map(|t| {
-                let remaining = t.saturating_duration_since(Instant::now());
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_secs() + remaining.as_secs())
-                    .unwrap_or(0)
-            });
-            let bytes = serde_json::to_vec(&serde_json::json!({
-                "schema_version": 1,
-                "access": token.access,
-                "refresh": token.refresh,
-                "expires_at": expires_epoch,
-                "scope": token.scope,
-                "account": token.account,
-            }))
-            .map_err(|_| invalid("cannot encode token"))?;
-            if bytes.len() > MAX {
-                return Err(invalid("token exceeds size limit"));
-            }
-            decode(&bytes)?;
-            if self.existing(TEMP)?.is_some() {
-                unlinkat(&self.dir, TEMP, AtFlags::empty())?;
-            }
-            let fd = openat(
-                &self.dir,
-                TEMP,
-                OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-                OWNER_FILE,
-            )?;
-            check_access(&fd, false)?;
-            let mut temp = File::from(fd);
-            temp.write_all(&bytes)?;
-            temp.sync_all()?;
-            renameat(&self.dir, TEMP, &self.dir, RECORD)?;
-            fsync(&self.dir)?;
-            Ok(())
-        }
-
-        fn clear(&self) -> io::Result<()> {
-            match self.existing(RECORD)? {
-                Some(_) => unlinkat(&self.dir, RECORD, AtFlags::empty()).map_err(From::from),
-                None => Ok(()),
-            }
-        }
-    }
-
-    fn check_access(fd: &OwnedFd, dir: bool) -> io::Result<()> {
-        let info = rustix::fs::fstat(fd)?;
-        let typ = FileType::from_raw_mode(info.st_mode);
-        let mode = Mode::from_raw_mode(info.st_mode);
-        let valid = if dir {
-            typ == FileType::Directory && mode == OWNER_DIR
-        } else {
-            typ == FileType::RegularFile && mode == OWNER_FILE && info.st_nlink == 1
-        };
-        if !valid || info.st_uid != geteuid().as_raw() {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "token path is not private and owner-controlled",
-            ));
-        }
-        Ok(())
-    }
-
-    fn decode(bytes: &[u8]) -> io::Result<Token> {
-        let value: Value = serde_json::from_slice(bytes).map_err(|_| invalid("malformed token"))?;
-        let v = value
-            .as_object()
-            .ok_or_else(|| invalid("malformed token"))?;
-        if v.len() != 6 || v.get("schema_version").and_then(Value::as_u64) != Some(1) {
-            return Err(invalid("unexpected token version or fields"));
-        }
-        let string = |key: &str| {
-            v.get(key)
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty() && !s.chars().any(char::is_control))
-                .map(str::to_owned)
-        };
-        let optional = |key: &str| match v.get(key) {
-            Some(Value::Null) => Ok(None),
-            Some(Value::String(s)) if !s.is_empty() && !s.chars().any(char::is_control) => {
-                Ok(Some(s.clone()))
-            }
-            _ => Err(invalid("malformed token field")),
-        };
-        let expires_at = match v.get("expires_at") {
-            Some(Value::Null) => None,
-            Some(Value::Number(n)) => {
-                let epoch = n.as_u64().ok_or_else(|| invalid("bad expiry"))?;
-                let now_epoch = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_secs())
-                    .unwrap_or(0);
-                // Re-anchor the absolute expiry onto the monotonic
-                // clock: past expiries stay in the past.
-                Some(if epoch > now_epoch {
-                    Instant::now() + Duration::from_secs(epoch - now_epoch)
-                } else {
-                    Instant::now()
-                })
-            }
-            // Legacy relative format: it was written as a duration
-            // from save time, so on load it cannot be trusted as
-            // fresh. Treat as expired and let the refresh grant run.
-            Some(_) | None if v.get("expires_in").is_some() => Some(Instant::now()),
-            _ => return Err(invalid("bad expiry")),
-        };
-        Ok(Token {
-            access: string("access").ok_or_else(|| invalid("missing access token"))?,
-            refresh: optional("refresh")?,
-            expires_at,
-            scope: string("scope").ok_or_else(|| invalid("missing scope"))?,
-            account: optional("account")?,
-        })
-    }
-
-    fn invalid(message: &'static str) -> io::Error {
-        io::Error::new(io::ErrorKind::InvalidData, message)
-    }
-}
-
-pub fn profile_dir(home: &Path, profile: &str) -> PathBuf {
-    home.join(".gcsf").join("profiles").join(profile)
 }
 
 fn percent_decode(text: &str) -> Result<String, AuthError> {
@@ -509,91 +281,27 @@ pub fn wait_for_callback(
     }
 }
 
-/// Refresh a stored token via the token endpoint. Sends the client
-/// secret whenever one is configured (Desktop clients may omit it, but
-/// confidential clients require it — sending it unconditionally when
-/// present is the only behavior that works for both).
+/// Exchange the refresh token for a new access token. Google may omit the
+/// refresh token and scope, in which case the previous values still apply.
 pub fn refresh_token(
     transport: &mut impl crate::http::Exchange,
     token_url: &str,
     creds: &ClientCreds,
-    refresh: &str,
-    previous_account: Option<String>,
+    previous: &Token,
 ) -> Result<Token, AuthError> {
-    let mut params: Vec<(&str, String)> = vec![
-        ("grant_type", "refresh_token".into()),
-        ("client_id", creds.client_id.clone()),
-        ("refresh_token", refresh.to_owned()),
-    ];
-    if let Some(secret) = &creds.client_secret {
-        params.push(("client_secret", secret.clone()));
-    }
-    let body = params
-        .iter()
-        .map(|(k, v)| format!("{k}={}", crate::http::encode_query(v)))
-        .collect::<Vec<_>>()
-        .join("&");
-    let reply = transport
-        .post_form(token_url, &body)
-        .map_err(|_| AuthError::RefreshFailed)?;
-    let parsed: Value =
-        serde_json::from_slice(&reply.body).map_err(|_| AuthError::RefreshFailed)?;
-    let mut token = parse_token_response(&parsed, Some(refresh.to_owned()))?;
-    // The refresh grant returns no id_token; keep the previous
-    // verified account identity.
-    if token.account.is_none() {
-        token.account = previous_account;
-    }
-    Ok(token)
+    let parsed = grant(
+        transport,
+        token_url,
+        creds,
+        &[
+            ("grant_type", "refresh_token"),
+            ("refresh_token", &previous.refresh),
+        ],
+    )?;
+    decode_token(&parsed, Some(previous))
 }
 
-/// Decode a token-endpoint response into a `Token`. Account identity
-/// comes only from a signed `id_token`'s email claim; callers merge
-/// the previous account when a grant does not return one (refresh
-/// grants do not return an `id_token`).
-fn parse_token_response(
-    parsed: &Value,
-    fallback_refresh: Option<String>,
-) -> Result<Token, AuthError> {
-    let access = parsed
-        .get("access_token")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .ok_or(AuthError::RefreshFailed)?;
-    Ok(Token {
-        access: access.to_owned(),
-        refresh: parsed
-            .get("refresh_token")
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned)
-            .or(fallback_refresh),
-        expires_at: parsed
-            .get("expires_in")
-            .and_then(Value::as_u64)
-            .map(|s| Instant::now() + Duration::from_secs(s)),
-        scope: parsed
-            .get("scope")
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-            .unwrap_or(SCOPE)
-            .to_owned(),
-        account: parsed
-            .get("id_token")
-            .and_then(|v| v.as_str())
-            .and_then(|jwt| {
-                let payload = jwt.split('.').nth(1)?;
-                let decoded = decode_b64url(payload);
-                let value: Value = serde_json::from_slice(&decoded).ok()?;
-                value
-                    .get("email")
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_owned)
-            }),
-    })
-}
-
+/// Exchange an authorization code for a token and the verified account email.
 pub fn exchange_code(
     transport: &mut impl crate::http::Exchange,
     token_url: &str,
@@ -601,27 +309,86 @@ pub fn exchange_code(
     code: &str,
     redirect_uri: &str,
     verifier: &str,
-) -> Result<Token, AuthError> {
-    let mut params: Vec<(&str, String)> = vec![
-        ("code", code.to_owned()),
-        ("grant_type", "authorization_code".into()),
-        ("redirect_uri", redirect_uri.to_owned()),
-        ("code_verifier", verifier.to_owned()),
-        ("client_id", creds.client_id.clone()),
-    ];
+) -> Result<(Token, String), AuthError> {
+    let parsed = grant(
+        transport,
+        token_url,
+        creds,
+        &[
+            ("grant_type", "authorization_code"),
+            ("code", code),
+            ("redirect_uri", redirect_uri),
+            ("code_verifier", verifier),
+        ],
+    )?;
+    let account = verified_account(&parsed, &creds.client_id).ok_or(AuthError::Unidentified)?;
+    Ok((decode_token(&parsed, None)?, account))
+}
+
+fn grant(
+    transport: &mut impl crate::http::Exchange,
+    token_url: &str,
+    creds: &ClientCreds,
+    params: &[(&str, &str)],
+) -> Result<Value, AuthError> {
+    let mut fields = params.to_vec();
+    fields.push(("client_id", &creds.client_id));
     if let Some(secret) = &creds.client_secret {
-        params.push(("client_secret", secret.clone()));
+        fields.push(("client_secret", secret));
     }
-    let body = params
+    let body = fields
         .iter()
         .map(|(k, v)| format!("{k}={}", crate::http::encode_query(v)))
         .collect::<Vec<_>>()
         .join("&");
     let reply = transport
         .post_form(token_url, &body)
-        .map_err(|_| AuthError::Invalid)?;
-    let parsed: Value = serde_json::from_slice(&reply.body).map_err(|_| AuthError::Invalid)?;
-    parse_token_response(&parsed, None)
+        .map_err(|_| AuthError::Network)?;
+    match reply.status {
+        200 => serde_json::from_slice(&reply.body).map_err(|_| AuthError::Refused),
+        408 | 429 | 500..=599 => Err(AuthError::Network),
+        _ => Err(AuthError::Refused),
+    }
+}
+
+fn decode_token(parsed: &Value, previous: Option<&Token>) -> Result<Token, AuthError> {
+    let field = |key: &str| {
+        parsed[key]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+    };
+    Ok(Token {
+        access: field("access_token").ok_or(AuthError::Refused)?,
+        refresh: field("refresh_token")
+            .or_else(|| previous.map(|token| token.refresh.clone()))
+            .ok_or(AuthError::Unidentified)?,
+        expires_at: parsed["expires_in"]
+            .as_u64()
+            .map(|seconds| unix_now().saturating_add(seconds)),
+        scope: field("scope")
+            .or_else(|| previous.map(|token| token.scope.clone()))
+            .unwrap_or_else(|| SCOPE.to_owned()),
+    })
+}
+
+/// The email claim of an `id_token` received directly from the token endpoint
+/// over TLS, which is what lets its signature go unchecked. The claim counts
+/// only when Google issued it to this client and verified the address.
+fn verified_account(parsed: &Value, client_id: &str) -> Option<String> {
+    let payload = parsed["id_token"].as_str()?.split('.').nth(1)?;
+    let claims: Value = serde_json::from_slice(&decode_b64url(payload)).ok()?;
+    let issued = matches!(
+        claims["iss"].as_str(),
+        Some("https://accounts.google.com" | "accounts.google.com")
+    );
+    if !issued || claims["aud"].as_str() != Some(client_id) || claims["email_verified"] != true {
+        return None;
+    }
+    claims["email"]
+        .as_str()
+        .filter(|s| !s.is_empty() && !s.chars().any(char::is_control))
+        .map(str::to_owned)
 }
 
 fn decode_b64url(text: &str) -> Vec<u8> {
@@ -663,25 +430,49 @@ mod tests {
         assert_eq!(challenge, expected);
     }
 
-    #[test]
-    fn token_response_extracts_account_from_id_token() {
-        let payload = base64url(b"{\"email\":\"joshua.r.li.98@gmail.com\",\"aud\":\"cid\"}");
-        let parsed: Value = serde_json::from_str(&format!(
-            r#"{{"access_token":"ya29.x","refresh_token":"1//r","expires_in":3600,"scope":"{SCOPE}","id_token":"h.{payload}.s"}}"#
-        ))
-        .unwrap();
-        let token = parse_token_response(&parsed, None).unwrap();
-        assert_eq!(token.account.as_deref(), Some("joshua.r.li.98@gmail.com"));
-        assert_eq!(token.refresh.as_deref(), Some("1//r"));
+    fn identity_response(claims: &str) -> Value {
+        let payload = base64url(claims.as_bytes());
+        serde_json::json!({
+            "access_token": "access", "refresh_token": "refresh", "expires_in": 3600,
+            "id_token": format!("h.{payload}.s"),
+        })
     }
 
     #[test]
-    fn refresh_preserves_previous_refresh_token_when_response_omits_it() {
-        let parsed: Value =
-            serde_json::from_str(r#"{"access_token":"ya29.y","expires_in":1800}"#).unwrap();
-        let token = parse_token_response(&parsed, Some("1//keep-me".to_owned())).unwrap();
-        assert_eq!(token.refresh.as_deref(), Some("1//keep-me"));
-        assert_eq!(token.account, None);
+    fn account_requires_a_verified_google_identity_for_this_client() {
+        let good = r#"{"iss":"https://accounts.google.com","aud":"cid","email":"user@example.com","email_verified":true}"#;
+        assert_eq!(
+            verified_account(&identity_response(good), "cid").as_deref(),
+            Some("user@example.com")
+        );
+        for (claims, client) in [
+            (good.to_owned(), "other-client"),
+            (good.replace("accounts.google.com", "evil.example"), "cid"),
+            (good.replace("true", "false"), "cid"),
+            (good.replace("user@example.com", ""), "cid"),
+        ] {
+            assert_eq!(verified_account(&identity_response(&claims), client), None);
+        }
+        assert_eq!(verified_account(&serde_json::json!({}), "cid"), None);
+    }
+
+    #[test]
+    fn refresh_keeps_the_previous_refresh_token_and_scope_when_omitted() {
+        let previous = Token {
+            access: "old".into(),
+            refresh: "keep-me".into(),
+            expires_at: None,
+            scope: "granted".into(),
+        };
+        let parsed = serde_json::json!({"access_token": "new", "expires_in": 1800});
+        let token = decode_token(&parsed, Some(&previous)).unwrap();
+        assert_eq!(
+            (token.access.as_str(), token.refresh.as_str(), token.scope.as_str()),
+            ("new", "keep-me", "granted")
+        );
+        assert!(token.is_fresh() && !previous.is_fresh());
+        assert_eq!(decode_token(&parsed, None), Err(AuthError::Unidentified));
+        assert!(!format!("{token:?}").contains("keep-me"));
     }
 
     #[test]

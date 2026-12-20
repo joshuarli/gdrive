@@ -4,7 +4,6 @@ use super::{Ack, Error, Identity, Intent, Provider, Verified, valid_id, valid_in
 use std::borrow::Cow;
 use std::io;
 
-const ORIGIN: &str = "https://www.googleapis.com";
 const MAX_JSON: usize = 64 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,10 +43,10 @@ pub struct Google<W> {
 
 impl<W: Wire> Google<W> {
     pub fn new(wire: W, scope: String) -> Self {
-        Self::with_origin(wire, scope, ORIGIN)
+        Self::with_origin(wire, scope, crate::http::GOOGLE)
     }
 
-    /// Test-only: point the codec at a loopback server. Session
+    /// Point the codec at another origin, such as a loopback server. Session
     /// validation stays strict: the returned `Location` must still use
     /// the documented upload path under this origin.
     pub fn with_origin(wire: W, scope: String, origin: &str) -> Self {
@@ -68,7 +67,13 @@ impl<W: Wire> Google<W> {
     }
 
     fn send_request(&mut self, request: Request<'_>) -> Result<Reply, Error> {
-        let reply = self.wire.exchange(request).map_err(|_| Error::Retryable)?;
+        let reply = self.wire.exchange(request).map_err(|error| {
+            if error.kind() == io::ErrorKind::PermissionDenied {
+                Error::AuthorizationRequired
+            } else {
+                Error::Retryable
+            }
+        })?;
         if reply.body.len() > MAX_JSON {
             return Err(Error::InvalidReply);
         }
@@ -102,21 +107,8 @@ impl<W: Wire> Google<W> {
 
     /// Create a folder under `parent` (empty = top level). Returns the
     /// new folder ID. Callers must re-lookup before binding a root.
-    pub fn create_folder(
-        &mut self,
-        scope: &str,
-        name: &str,
-        parent: &str,
-    ) -> Result<String, Error> {
-        if scope != self.scope
-            || name.is_empty()
-            || name == "."
-            || name == ".."
-            || name
-                .chars()
-                .any(|c| c.is_control() || matches!(c, '/' | '\\'))
-            || (!parent.is_empty() && !valid_id(parent))
-        {
+    pub fn create_folder(&mut self, name: &str, parent: &str) -> Result<String, Error> {
+        if !crate::uri::valid_segment(name) || (!parent.is_empty() && !valid_id(parent)) {
             return Err(Error::InvalidIntent);
         }
         let mut metadata = serde_json::json!({
@@ -130,19 +122,6 @@ impl<W: Wire> Google<W> {
         let url = format!("{}/drive/v3/files", self.origin);
         let reply = self.json_request(Method::Post, url, body)?;
         self.decode_created(reply)
-    }
-
-    /// Trash an exact ID (never a permanent delete).
-    pub fn trash(&mut self, scope: &str, id: &str) -> Result<(), Error> {
-        if scope != self.scope || !valid_id(id) {
-            return Err(Error::InvalidIntent);
-        }
-        let url = format!("{}/drive/v3/files/{id}", self.origin);
-        let body = serde_json::to_vec(&serde_json::json!({ "trashed": true }))
-            .map_err(|_| Error::InvalidIntent)?;
-        let reply = self.json_request(Method::Patch, url, body)?;
-        require(&reply, 200)?;
-        Ok(())
     }
 }
 
@@ -422,7 +401,7 @@ fn reasons(body: &[u8]) -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn rate_limited(body: &[u8]) -> bool {
+pub(crate) fn rate_limited(body: &[u8]) -> bool {
     reasons(body).iter().any(|reason| {
         matches!(
             reason.as_str(),
@@ -434,7 +413,7 @@ fn rate_limited(body: &[u8]) -> bool {
 /// Fatal quota reasons from rclone's `shouldRetry` taxonomy. These
 /// never become retryable: a drained upload/download quota, a full
 /// storage quota, or a Shared Drive file limit.
-fn quota_exceeded(body: &[u8]) -> bool {
+pub(crate) fn quota_exceeded(body: &[u8]) -> bool {
     reasons(body).iter().any(|reason| {
         matches!(
             reason.as_str(),

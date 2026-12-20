@@ -1,18 +1,9 @@
 //! Bounded blocking HTTP transport over `h12tiny-client-sync`.
 //!
-//! Implements the two seams the offline codecs already define:
-//! [`crate::drive::Transport`] for read-only Drive v3 GETs and
-//! [`crate::upload::google::Wire`] for resumable-upload exchanges. Each
-//! call performs exactly one request: no redirects, no retries, no
-//! connection pooling, and no credentials are attached — account selection
-//! and `Authorization` belong to a future auth layer in front of these
-//! traits. Response bodies are streamed with a per-read timeout; only the
-//! upload codec collects a body, and it is capped before the codec's own
-//! JSON bound is applied.
-//!
-//! The default base is `https://www.googleapis.com`; the crate's TLS
-//! posture is h12tiny's system-trust, Graviola-provider configuration. It
-//! fails closed when the host trust store is unavailable.
+//! Each call performs exactly one request: no redirects, retries or connection
+//! pooling. Response bodies are streamed with a per-read timeout; the upload
+//! and token exchanges collect theirs under a fixed cap. TLS uses the system
+//! trust store and fails closed when it is unavailable.
 
 use crate::drive::{Get, Response, Transport};
 use crate::upload::google::{Method, Reply, Request, Wire};
@@ -21,7 +12,7 @@ use h12tiny_client_sync::{Client, ErrorKind, ResponseBody};
 use std::io::{self, Cursor, Read};
 use std::time::Duration;
 
-const DEFAULT_BASE: &str = "https://www.googleapis.com";
+pub const GOOGLE: &str = "https://www.googleapis.com";
 /// Responses carry at most this many headers; h12tiny already bounds the
 /// raw head to 64 KiB, this bounds the parsed header count.
 const MAX_HEADERS: usize = 64;
@@ -33,7 +24,8 @@ const MAX_WIRE_BYTES: usize = 64 * 1024;
 pub struct Timeouts {
     /// TCP connect and TLS handshake.
     pub connect: Duration,
-    /// Request write plus response-header read, as one deadline.
+    /// Request write plus response-header read, as one deadline. Extended by
+    /// one second for every 64 KiB of request body.
     pub dispatch: Duration,
     /// Each individual response-body read.
     pub read: Duration,
@@ -62,20 +54,12 @@ pub struct Http {
     token: Option<Box<dyn TokenSource + Send>>,
 }
 
-// Deliberately not `Clone`: the attached `TokenSource` is not
-// cloneable, and a clone must never silently lose authentication.
-
 impl Http {
     pub fn new() -> io::Result<Self> {
-        Self::with_base(DEFAULT_BASE, Timeouts::default())
+        Self::with_base(GOOGLE, Timeouts::default())
     }
 
-    pub fn with_timeouts(timeouts: Timeouts) -> io::Result<Self> {
-        Self::with_base(DEFAULT_BASE, timeouts)
-    }
-
-    /// Attach a token source. Cloning the client drops the source; the
-    /// caller must re-attach on the clone.
+    /// Send a bearer token with every request except the token exchange.
     pub fn with_auth(mut self, token: Box<dyn TokenSource + Send>) -> Self {
         self.token = Some(token);
         self
@@ -88,8 +72,6 @@ impl Http {
         }
     }
 
-    /// Test-only entry point: point the adapter at a loopback server.
-    /// Production callers use [`Http::new`].
     pub fn with_base(base: &str, timeouts: Timeouts) -> io::Result<Self> {
         let parsed: http::Uri = base
             .parse()
@@ -121,8 +103,9 @@ impl Http {
         request: HttpRequest<R>,
         content_length: u64,
     ) -> io::Result<http::Response<ResponseBody>> {
+        let deadline = self.timeouts.dispatch + Duration::from_secs(content_length / (64 * 1024));
         self.client
-            .request_streaming(request, content_length, Some(self.timeouts.dispatch))
+            .request_streaming(request, content_length, Some(deadline))
             .map_err(map_error)
     }
 }
@@ -166,8 +149,7 @@ impl Transport for Http {
         )?;
         let status = response.status().as_u16();
         let mut body = response.into_body();
-        body.set_read_timeout(Some(self.timeouts.read))
-            .map_err(map_io)?;
+        body.set_read_timeout(Some(self.timeouts.read))?;
         Ok(Response { status, body })
     }
 }
@@ -222,12 +204,10 @@ impl Wire for Http {
             })
             .collect::<io::Result<Vec<_>>>()?;
         let mut body = response.into_body();
-        body.set_read_timeout(Some(self.timeouts.read))
-            .map_err(map_io)?;
+        body.set_read_timeout(Some(self.timeouts.read))?;
         let mut bytes = Vec::new();
         body.take(MAX_WIRE_BYTES as u64 + 1)
-            .read_to_end(&mut bytes)
-            .map_err(map_io)?;
+            .read_to_end(&mut bytes)?;
         if bytes.len() > MAX_WIRE_BYTES {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -265,13 +245,11 @@ impl Exchange for Http {
         let status = response.status().as_u16();
         let mut body_reader = response.into_body();
         body_reader
-            .set_read_timeout(Some(self.timeouts.read))
-            .map_err(map_io)?;
+            .set_read_timeout(Some(self.timeouts.read))?;
         let mut bytes = Vec::new();
         body_reader
             .take(MAX_WIRE_BYTES as u64 + 1)
-            .read_to_end(&mut bytes)
-            .map_err(map_io)?;
+            .read_to_end(&mut bytes)?;
         if bytes.len() > MAX_WIRE_BYTES {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -311,10 +289,6 @@ fn map_error(error: h12tiny_client_sync::Error) -> io::Error {
     } else {
         io::Error::other(error)
     }
-}
-
-fn map_io(error: io::Error) -> io::Error {
-    error
 }
 
 #[cfg(test)]

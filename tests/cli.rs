@@ -1,57 +1,109 @@
+//! The command surface, without credentials or a network.
+
 use serde_json::{Value, json};
 use std::process::{Command, Output};
 
-fn cli(args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_gcsf"))
-        .args(args)
-        .output()
-        .unwrap()
+struct Cli {
+    home: tempfile::TempDir,
 }
 
-fn receipt(args: &[&str], code: i32) -> Value {
-    let output = cli(args);
-    assert_eq!(output.status.code(), Some(code), "{args:?}");
-    assert!(output.stderr.is_empty(), "{args:?}");
-    assert_eq!(output.stdout.iter().filter(|&&b| b == b'\n').count(), 1);
-    serde_json::from_slice(&output.stdout).unwrap()
+impl Cli {
+    fn new() -> Self {
+        Self {
+            home: tempfile::tempdir().unwrap(),
+        }
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_gdrive"));
+        command
+            .args(args)
+            .env("HOME", self.home.path())
+            .env_remove("XDG_CONFIG_HOME")
+            .env_remove("XDG_STATE_HOME")
+            .env_remove("GDRIVE_PROFILE")
+            .env_remove("GDRIVE_LOOPBACK_PORT");
+        command
+    }
+
+    fn output(&self, args: &[&str]) -> Output {
+        self.command(args).output().unwrap()
+    }
+
+    fn receipt(&self, args: &[&str], code: i32) -> Value {
+        let output = self.output(args);
+        assert_eq!(output.status.code(), Some(code), "{args:?}");
+        assert!(output.stderr.is_empty(), "{args:?}");
+        assert_eq!(output.stdout.iter().filter(|&&b| b == b'\n').count(), 1);
+        serde_json::from_slice(&output.stdout).unwrap()
+    }
+
+    fn text(&self, args: &[&str]) -> String {
+        let output = self.output(args);
+        assert_eq!(output.status.code(), Some(0), "{args:?}");
+        assert!(output.stderr.is_empty(), "{args:?}");
+        String::from_utf8(output.stdout).unwrap()
+    }
+}
+
+const TRANSFERS: &[&[&str]] = &[
+    &["login"],
+    &["auth", "status"],
+    &["mb", "drive://archives"],
+    &["ls", "drive://archives"],
+    &["stat", "drive://archives/%E9%9B%AA"],
+    &["cp", "--", "-prefix", "drive://archives/archive"],
+    &["cp", "-r", "drive://archives/a/", "./a"],
+    &["sync", "./a", "drive://archives/a/"],
+];
+
+#[test]
+fn signed_out_commands_fail_with_a_remedy_and_write_nothing() {
+    let cli = Cli::new();
+    for args in TRANSFERS {
+        let result = cli.receipt(args, 4);
+        assert_eq!(result["outcome"], "failed");
+        assert_eq!(result["operation"], args[0]);
+        assert_eq!(result["error"]["category"], "auth");
+        assert_eq!(result["error"]["retryable"], false);
+        let message = result["error"]["message"].as_str().unwrap();
+        assert!(message.contains("gdrive login --client-json"), "{message}");
+    }
+    assert_eq!(std::fs::read_dir(cli.home.path()).unwrap().count(), 0);
 }
 
 #[test]
-fn non_tty_copy_has_a_single_typed_failure_and_never_claims_a_plan() {
-    // No root is bound in this test environment, so the live backend
-    // fails closed with conflict before any transfer is planned.
-    let args = [
-        "cp",
-        "./missing.sqlite.zst",
-        "drive://archives/letterboxd/",
-        "--dryrun",
-    ];
-    let result = receipt(&args, 6);
-    assert_eq!(result["error"]["category"], "conflict");
-    assert_eq!(
-        result["request"],
-        json!({"direction": "upload", "remote_operand": "directory", "dry_run": true, "overwrite": false})
-    );
-    assert!(!result.to_string().contains("missing"));
-    let result = receipt(
-        &[
-            "--json",
-            "cp",
-            "drive://archives/a",
-            "./candidate",
-            "--overwrite",
-        ],
-        6,
+fn failure_echoes_the_request_without_names_or_paths() {
+    let cli = Cli::new();
+    let result = cli.receipt(
+        &["cp", "./secret.zst", "drive://archives/letterboxd/", "--dryrun"],
+        4,
     );
     assert_eq!(
         result["request"],
-        json!({"direction":"download","remote_operand":"exact","dry_run":false,"overwrite":true})
+        json!({
+            "direction": "upload", "remote_operand": "directory",
+            "dry_run": true, "overwrite": false, "recursive": false,
+        })
     );
-    assert!(!result.to_string().contains("candidate"));
+    assert!(!result.to_string().contains("secret"));
+    let result = cli.receipt(
+        &["--json", "cp", "drive://archives/a", "./secret", "--overwrite"],
+        4,
+    );
+    assert_eq!(
+        result["request"],
+        json!({
+            "direction": "download", "remote_operand": "exact",
+            "dry_run": false, "overwrite": true, "recursive": false,
+        })
+    );
+    assert!(!result.to_string().contains("secret"));
 }
 
 #[test]
 fn syntax_errors_fail_before_any_operation() {
+    let cli = Cli::new();
     for args in [
         &["cp", "local", "also-local"][..],
         &["cp", "drive://root/a", "drive://root/b"],
@@ -59,64 +111,101 @@ fn syntax_errors_fail_before_any_operation() {
         &["cp", "local", "drive://root/%2e%2e", "--output", "json"],
         &["sync", "./export", "drive://archives/file"],
         &["sync", "drive://archives/", "./local"],
+        &["sync", "./export", "drive://archives/", "--overwrite"],
         &["ls", "drive://archives/", "--dryrun"],
         &["stat", "drive://archives/a", "--recursive", "--json"],
         &["ls", "drive://archives/", "--profile", "invalid/profile"],
-        &[
-            "ls",
-            "drive://archives/",
-            "--profile",
-            "work",
-            "--profile",
-            "personal",
-        ],
+        &["ls", "drive://archives/", "--profile", "a", "--profile", "b"],
         &["ls", "drive://archives/", "--json", "--output", "text"],
         &["ls", "drive://archives/", "more"],
+        &["ls", "drive://archives/", "-r", "-r"],
+        &["mb", "drive://archives/folder"],
+        &["mb", "drive://archives", "--client-json", "x"],
+        &["auth"],
+        &["auth", "shh"],
+        &["auth", "status", "extra"],
+        &["login", "extra"],
+        &["mount", "drive://archives/"],
+        &["--bogus"],
+        &["--version", "ls"],
         &["cp", "-", "drive://archives/stdin"],
         &["cp", "local", "https://invalid.example/shh"],
     ] {
-        let result = receipt(args, 2);
+        let result = cli.receipt(args, 2);
         assert_eq!(result["error"]["category"], "usage", "{args:?}");
         assert_eq!(result["operation"], Value::Null);
         assert_eq!(result["request"], Value::Null);
         assert!(!result.to_string().contains("shh"));
     }
-}
-
-#[test]
-fn read_operands_and_flag_separator() {
-    assert_eq!(
-        receipt(&["--profile", "personal", "ls", "drive://archives"], 6)["operation"],
-        "ls"
-    );
-    assert_eq!(
-        receipt(&["stat", "drive://archives/%E9%9B%AA"], 6)["operation"],
-        "stat"
-    );
-    assert_eq!(
-        receipt(&["cp", "--", "-prefix", "drive://archives/archive"], 6)["operation"],
-        "cp"
-    );
+    let output = cli
+        .command(&["ls", "drive://archives/"])
+        .env("GDRIVE_PROFILE", "../escape")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
 }
 
 #[test]
 fn explicit_text_routes_failure_to_stderr() {
-    let output = cli(&["stat", "drive://archives/file", "--output", "text"]);
-    assert_eq!(output.status.code(), Some(6));
+    let output = Cli::new().output(&["stat", "drive://archives/file", "--output", "text"]);
+    assert_eq!(output.status.code(), Some(4));
     assert!(output.stdout.is_empty());
-    assert_eq!(
-        String::from_utf8(output.stderr).unwrap(),
-        "gcsf: Drive target is ambiguous or outside its bound root\n"
+    let message = String::from_utf8(output.stderr).unwrap();
+    assert!(message.starts_with("gdrive: not signed in"), "{message}");
+}
+
+#[test]
+fn help_is_complete_offline_and_the_same_for_a_bare_invocation() {
+    let cli = Cli::new();
+    let help = cli.text(&["--help"]);
+    assert_eq!(cli.text(&[]), help);
+    assert_eq!(cli.text(&["-h"]), help);
+    let mut position = 0;
+    for command in ["login", "auth status", "mb", "ls", "stat", "cp", "sync"] {
+        let usage = help[position..]
+            .find(&format!("\ngdrive {command}"))
+            .unwrap_or_else(|| panic!("{command} is missing or out of order"));
+        position += usage + 1;
+        let page = cli.text(&[command.split(' ').next().unwrap(), "-h"]);
+        assert!(page.contains(&format!("gdrive {command}")));
+        assert!(page.contains("  Example: gdrive "));
+        assert!(page.contains("--profile NAME"));
+        assert!(page.contains("gdrive --help"));
+    }
+    for common in ["--profile NAME", "--output json|text", "Exit codes:", "GDRIVE_PROFILE"] {
+        assert_eq!(help.matches(common).count(), 1, "{common}");
+    }
+    assert!(help.contains("Maintained by Joshua Li: https://github.com/joshuarli/gdrive\n"));
+    assert!(help.ends_with("/instructions/owned-tools.md\n"));
+    assert_eq!(std::fs::read_dir(cli.home.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn redirected_version_is_one_line_naming_the_build() {
+    let version = Cli::new().text(&["--version"]);
+    let revision = version
+        .strip_prefix(&format!("gdrive {} (git ", env!("CARGO_PKG_VERSION")))
+        .and_then(|rest| rest.strip_suffix(")\n"))
+        .unwrap();
+    assert!(
+        revision == "unknown"
+            || revision.len() == 12 && revision.bytes().all(|b| b.is_ascii_hexdigit())
     );
 }
 
 #[test]
-fn help_and_version_are_successful_without_a_provider() {
-    let help = cli(&["--help"]);
-    assert!(help.status.success());
-    assert!(help.stderr.is_empty());
-    let help = String::from_utf8(help.stdout).unwrap();
-    assert!(help.contains("drive://root/path"));
-    assert!(help.contains("Mounting is not supported"));
-    assert_eq!(cli(&["--version"]).stdout, b"gcsf 0.1.0\n");
+fn terminal_version_names_the_owner() {
+    let mut stdout = Vec::new();
+    let code = gdrive::cli::run(
+        ["-V".into()],
+        None,
+        &mut stdout,
+        std::io::sink(),
+        true,
+        |_| panic!("version must not open a profile"),
+    )
+    .unwrap();
+    assert_eq!(code, 0);
+    let version = String::from_utf8(stdout).unwrap();
+    assert!(version.contains("\nMaintained by Joshua Li: https://github.com/joshuarli/gdrive\n"));
 }
