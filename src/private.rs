@@ -150,7 +150,8 @@ fn check_access(fd: &OwnedFd, dir: bool) -> io::Result<()> {
     let typ = FileType::from_raw_mode(info.st_mode);
     let mode = Mode::from_raw_mode(info.st_mode);
     let valid = if dir {
-        typ == FileType::Directory && mode == OWNER_DIR
+        // Directories created below a setgid home inherit that bit. It grants no access.
+        typ == FileType::Directory && mode.difference(Mode::SGID) == OWNER_DIR
     } else {
         // No link at all means another process replaced the file after it was opened.
         typ == FileType::RegularFile && mode == OWNER_FILE && info.st_nlink <= 1
@@ -171,6 +172,20 @@ pub(crate) fn invalid(message: &'static str) -> io::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_setgid_directory_is_private_but_a_group_readable_one_is_not() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("private");
+        PrivateDir::create(&path).unwrap();
+        for (mode, private) in [(0o2700, true), (0o2750, false), (0o1700, false)] {
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+            let set = std::fs::metadata(&path).unwrap().permissions().mode();
+            assert_eq!(set & 0o7777, mode);
+            assert_eq!(PrivateDir::open(&path).is_ok(), private, "{mode:o}");
+        }
+    }
 
     #[test]
     fn a_reader_survives_a_concurrent_replacement_but_not_a_shared_file() {

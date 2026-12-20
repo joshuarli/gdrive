@@ -122,6 +122,12 @@ impl Store {
         if !migrate::pending(&self.legacy)? {
             return Ok(None);
         }
+        self.prepare()
+    }
+
+    /// Create the profile directory, check that it is private and lockable,
+    /// and return the current profile.
+    pub fn prepare(&self) -> io::Result<Option<Profile>> {
         let dir = PrivateDir::create(&self.dir)?;
         let _lock = dir.lock(LOCK)?;
         self.current(&dir)
