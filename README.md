@@ -1,5 +1,19 @@
 # GCSF
 
+GCSF is becoming an agent-first Google Drive transfer CLI with high-level
+S3-style commands. Filesystem mounts are not part of the new product.
+See the [roadmap](docs/roadmap.md), [offline CLI contract](docs/cli-contract.md)
+and [resumption notes](docs/continue-rust-transfer.md).
+
+`make rust-test` runs the new offline Rust tests; `make rust-build` builds the
+preview. Preview commands do not contact Drive, copy data or replace an
+installed legacy client.
+
+## Historical macFUSE recovery reference
+
+The steps below describe the previous implementation. They are retained for
+legacy recovery only; new callers should not install or depend on the mount.
+
 GCSF is a macOS FUSE filesystem for a Google Drive account. It mounts through macFUSE's FSKit backend, runs as your user in the foreground, and needs no paid Apple developer team, kernel extension, or security downgrade.
 
 ## Requirements

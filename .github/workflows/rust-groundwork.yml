@@ -1,0 +1,71 @@
+name: rust-groundwork
+
+on:
+  pull_request:
+  push:
+    branches: [master]
+
+permissions: {}
+
+jobs:
+  linux:
+    name: Static Linux musl (${{ matrix.arch }}, native)
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 8
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x86_64, runner: ubuntu-26.04 }
+          - { arch: aarch64, runner: ubuntu-26.04-arm }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run Rust tests and verify static artifact
+        env:
+          RUST_ARCH: ${{ matrix.arch }}
+        run: |
+          target="$RUST_ARCH-unknown-linux-musl"
+          docker run --rm \
+            --mount "type=bind,src=$PWD,dst=/work,readonly" \
+            --env "MUSL_TARGET=$target" --env "CARGO_TARGET_DIR=/tmp/gcsf-target" \
+            ghcr.io/joshuarli/musl-toolchain@sha256:c0219cb1f54adf5f28879ca646b21363ef2a0aefcd0b5d08654712ef061454c6 \
+            sh -eu -c '
+              test "$(rustc --print host-tuple)" = "$MUSL_TARGET"
+              cargo fetch --locked --target "$MUSL_TARGET"
+              export CARGO_NET_OFFLINE=true
+              make rust-fmt
+              MUSL_BUILD_MODE=test make rust-lint rust-test CARGO=musl-cargo RUST_TARGET="$MUSL_TARGET"
+              MUSL_BUILD_MODE=release-static make rust-build CARGO=musl-cargo RUST_TARGET="$MUSL_TARGET"
+              binary="$CARGO_TARGET_DIR/$MUSL_TARGET/release/gcsf"
+              digest="$(sha256sum "$binary")"
+              verify-static-elf --machine "$(uname -m)" --sha256 "${digest%% *}" "$binary"
+              "$binary" --version
+            '
+
+  macos:
+    name: macOS arm64 baseline
+    runs-on: xcode-27
+    timeout-minutes: 8
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Test the Rust binary without Swift or FUSE
+        run: |
+          test "$(uname -m)" = arm64
+          cargo fetch --locked
+          export CARGO_NET_OFFLINE=true
+          make rust-fmt rust-test rust-lint rust-build
+          target/release/gcsf --version
+          linked="$(otool -L target/release/gcsf)"
+          printf '%s\n' "$linked"
+          if printf '%s\n' "$linked" | grep -Eiq 'libswift|fuse'; then
+            echo "Rust preview unexpectedly links Swift or a filesystem adapter" >&2
+            exit 1
+          fi
