@@ -1,5 +1,5 @@
-use gcsf::upload::google::{Google, Method, Reply, Request, Wire};
-use gcsf::upload::*;
+use gdrive::upload::google::{Google, Method, Reply, Request, Wire};
+use gdrive::upload::*;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::VecDeque;

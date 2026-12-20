@@ -1,70 +1,53 @@
-# GCSF: the primary product is the Rust direct-transfer CLI.
-# Swift/C/macFUSE sources remain only as a historical recovery oracle;
-# their targets are explicitly legacy-* and are not the default.
-include dev/Makefile.rust
+CARGO ?= cargo
+TARGET ?=
+PREFIX ?= $(HOME)/.local
+INSTALL ?= $(PREFIX)/bin
+REVISION ?= $(shell git rev-parse --verify HEAD 2>/dev/null)
+CARGO_TARGET_DIR ?= $(CURDIR)/target
+CARGO_ARGS = --locked $(if $(TARGET),--target $(TARGET))
+BINARY = $(CARGO_TARGET_DIR)/$(if $(TARGET),$(TARGET)/)release/gdrive
 
-INSTALL ?= /Users/josh/d/gcsf/.work/tmp/f1-install
+export CARGO_TARGET_DIR
+export GDRIVE_REVISION = $(REVISION)
 
-.DEFAULT_GOAL := all
+.PHONY: build test lint release install fetch-ci test-ci clean
 
-.PHONY: all build release test fetch-ci test-ci lint fmt install clean legacy-build legacy-test legacy-release legacy-install
+build:
+	$(CARGO) build $(CARGO_ARGS)
 
-all: build
+test:
+	mkdir -p .work/tmp
+	TMPDIR="$(CURDIR)/.work/tmp" $(CARGO) test $(CARGO_ARGS) --all-targets
 
-build: rust-build
+lint:
+	cargo clippy $(CARGO_ARGS) --all-targets -- -D warnings
 
-release: rust-build
+release:
+	$(CARGO) build $(CARGO_ARGS) --release
 
-test: rust-test
+install: release
+	mkdir -p "$(INSTALL)"
+	cp "$(BINARY)" "$(INSTALL)/.gdrive.new"
+	mv -f "$(INSTALL)/.gdrive.new" "$(INSTALL)/gdrive"
 
 CI_IMAGE = ghcr.io/joshuarli/musl-toolchain@sha256:c0219cb1f54adf5f28879ca646b21363ef2a0aefcd0b5d08654712ef061454c6
-
 CI_CARGO_HOME = $(CURDIR)/.work/ci-cargo
-CI_RUN = docker run --rm --mount "type=bind,src=$(CURDIR),dst=/work,readonly" \
+CI_OUT = $(CURDIR)/.work/ci-out
+CI_RUN = docker run --rm --init --mount "type=bind,src=$(CURDIR),dst=/work,readonly" \
   --mount "type=bind,src=$(CI_CARGO_HOME),dst=/ci-cargo" \
-  --env CARGO_HOME=/ci-cargo --env CARGO_TARGET_DIR=/tmp/gcsf-target
+  --env CARGO_HOME=/ci-cargo --env CARGO_TARGET_DIR=/tmp/target \
+  --env GDRIVE_REVISION="$(REVISION)"
 
-# CI runs the Linux gates natively in the pinned musl toolchain image, without a network.
+# The Linux gate needs the network only to fetch crates.
 fetch-ci:
 	mkdir -p "$(CI_CARGO_HOME)"
 	$(CI_RUN) $(CI_IMAGE) cargo fetch --locked
 
+# Leaves the verified static binary in .work/ci-out.
 test-ci:
-	$(CI_RUN) --network none $(CI_IMAGE) sh dev/ci-linux.sh
-
-lint: rust-lint
-
-fmt: rust-fmt
-
-# Install the Rust binary. No signing, no Swift, no macFUSE.
-install:
-	mkdir -p "$(INSTALL)"
-	@if [ -n "$(RUST_TARGET)" ] && [ -f "$(CURDIR)/target/$(RUST_TARGET)/release/gcsf" ]; then \
-		cp "$(CURDIR)/target/$(RUST_TARGET)/release/gcsf" "$(INSTALL)/gcsf"; \
-	else \
-		cp "$(CURDIR)/target/release/gcsf" "$(INSTALL)/gcsf"; \
-	fi
-	@printf 'installed %s\n' "$(INSTALL)/gcsf"
+	mkdir -p "$(CI_OUT)"
+	$(CI_RUN) --network none --mount "type=bind,src=$(CI_OUT),dst=/out" \
+	  $(CI_IMAGE) sh scripts/ci-linux.sh
 
 clean:
-	rm -f "$(INSTALL)/gcsf"
-	rm -rf "$(CURDIR)/target"
-
-# ---- Legacy Swift/C/macFUSE oracle (historical only) ----
-legacy_tmpdir = $(if $(filter command line,$(origin TMPDIR)),$(TMPDIR),/Users/josh/d/gcsf/.work/tmp)
-legacy_env = env TMPDIR="$(legacy_tmpdir)"
-
-legacy-build:
-	mkdir -p "$(legacy_tmpdir)"
-	$(legacy_env) swift build
-
-legacy-release:
-	mkdir -p "$(legacy_tmpdir)"
-	$(legacy_env) swift build -c release
-
-legacy-test:
-	$(legacy_env) swift test
-
-legacy-install: legacy-release
-	mkdir -p "$(INSTALL)"
-	cp "$(CURDIR)/.build/release/gcsf" "$(INSTALL)/gcsf"
+	rm -rf -- ./target

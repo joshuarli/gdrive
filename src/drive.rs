@@ -1,6 +1,7 @@
 //! Read-only Drive v3 requests over an injected transport. No credentials or real transport here.
 
-use crate::uri::DriveUri;
+use crate::upload::google;
+use crate::uri::{DriveUri, valid_segment};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::io::{self, Read, Write};
@@ -11,6 +12,7 @@ const FOLDER: &str = "application/vnd.google-apps.folder";
 const MAX_METADATA: usize = 2 * 1024 * 1024;
 const MAX_LIST: usize = 100_000;
 const MAX_PAGES: usize = 1_000;
+const MAX_DEPTH: usize = 100;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Get {
@@ -34,6 +36,8 @@ pub enum Error {
     Auth,
     Missing,
     Retryable,
+    /// The account's storage or transfer quota is exhausted.
+    Quota,
     Rejected,
     Malformed,
     Scope,
@@ -72,6 +76,95 @@ impl File {
     }
     pub fn trashed(&self) -> bool {
         self.trashed
+    }
+
+    /// An object that does not exist yet, so its ID is empty.
+    pub(crate) fn planned_folder(name: &str) -> Self {
+        Self {
+            id: String::new(),
+            name: name.to_owned(),
+            kind: Kind::Folder,
+            bytes: None,
+            sha256: None,
+            md5: None,
+            parents: Vec::new(),
+            trashed: false,
+        }
+    }
+
+    pub(crate) fn planned_binary(name: &str, bytes: u64, sha256: [u8; 32]) -> Self {
+        Self {
+            kind: Kind::Binary,
+            bytes: Some(bytes),
+            sha256: Some(sha256),
+            ..Self::planned_folder(name)
+        }
+    }
+}
+
+/// A file found below a folder, with its path from that folder.
+#[derive(Debug, Clone)]
+pub struct Node {
+    pub path: Vec<String>,
+    pub file: File,
+}
+
+/// How a tree walk treats siblings that share a name, which Drive allows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SameNames {
+    Keep,
+    Refuse,
+}
+
+enum Expected {
+    Sha256(Sha256, [u8; 32]),
+    Md5(md5::Md5, [u8; 16]),
+}
+
+/// Checks written bytes against a file's size and checksum. SHA-256 wins when
+/// Drive reports both.
+pub struct Verifier {
+    expected: Expected,
+    remaining: u64,
+}
+
+impl Verifier {
+    pub fn new(file: &File) -> Result<Self, Error> {
+        let expected = match (file.sha256, file.md5) {
+            (Some(digest), _) => Expected::Sha256(Sha256::new(), digest),
+            (None, Some(digest)) => Expected::Md5(md5::Md5::new(), digest),
+            (None, None) => return Err(Error::Unverifiable),
+        };
+        Ok(Self {
+            expected,
+            remaining: file.bytes.ok_or(Error::Unverifiable)?,
+        })
+    }
+
+    pub fn matches(self) -> bool {
+        self.remaining == 0
+            && match self.expected {
+                Expected::Sha256(hash, digest) => hash.finalize().as_slice() == digest,
+                Expected::Md5(hash, digest) => hash.finalize().as_slice() == digest,
+            }
+    }
+}
+
+impl Write for Verifier {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.remaining = self
+            .remaining
+            .checked_sub(bytes.len() as u64)
+            .ok_or(io::ErrorKind::InvalidData)?;
+        match &mut self.expected {
+            Expected::Sha256(hash, _) => hash.update(bytes),
+            Expected::Md5(hash, _) => hash.update(bytes),
+        }
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
     }
 }
 
@@ -144,16 +237,50 @@ impl<T: Transport> Drive<T> {
         }
     }
 
-    /// List direct children of the requested real directory.
-    pub fn list(&mut self, root: &Root, uri: &DriveUri) -> Result<Vec<File>, Error> {
-        let (folder, _) = self.resolve(root, uri)?;
-        if folder.kind != Kind::Folder {
-            return Err(Error::Unsupported);
-        }
-        self.children(&folder.id, None)
+    /// Every file below a folder, depth first in name order. Folders appear
+    /// only in the paths of the files they contain.
+    pub fn tree(&mut self, folder_id: &str, same_names: SameNames) -> Result<Vec<Node>, Error> {
+        let mut nodes = Vec::new();
+        self.walk(folder_id, &mut Vec::new(), same_names, &mut nodes)?;
+        Ok(nodes)
     }
 
-    /// List direct children of a folder by ID (recursive walks).
+    fn walk(
+        &mut self,
+        folder_id: &str,
+        path: &mut Vec<String>,
+        same_names: SameNames,
+        nodes: &mut Vec<Node>,
+    ) -> Result<(), Error> {
+        if path.len() == MAX_DEPTH {
+            return Err(Error::TooManyResults);
+        }
+        let children = self.children(folder_id, None)?;
+        if same_names == SameNames::Refuse
+            && let Some([a, b]) = children
+                .array_windows()
+                .find(|[a, b]| a.name == b.name)
+        {
+            return Err(Error::Ambiguous(vec![a.id.clone(), b.id.clone()]));
+        }
+        for file in children {
+            path.push(file.name.clone());
+            if file.kind == Kind::Folder {
+                self.walk(&file.id, path, same_names, nodes)?;
+            } else if nodes.len() == MAX_LIST {
+                return Err(Error::TooManyResults);
+            } else {
+                nodes.push(Node {
+                    path: path.clone(),
+                    file,
+                });
+            }
+            path.pop();
+        }
+        Ok(())
+    }
+
+    /// List the direct children of a folder.
     pub fn children_of(&mut self, folder_id: &str) -> Result<Vec<File>, Error> {
         self.children(folder_id, None)
     }
@@ -164,8 +291,10 @@ impl<T: Transport> Drive<T> {
             return Ok(record);
         };
         let file = self.metadata(&record.id)?;
+        if uri.is_directory() && file.kind != Kind::Folder {
+            return Err(Error::Unsupported);
+        }
         if file.trashed
-            || (uri.is_directory() && file.kind != Kind::Folder)
             || !file.parents.contains(&parent)
             || file.name != record.name
             || file.kind != record.kind
@@ -175,83 +304,63 @@ impl<T: Transport> Drive<T> {
         Ok(file)
     }
 
-    /// Write only to a caller-owned staging sink. The caller must publish it
-    /// only after success and discard it on any failure.
-    pub fn download(
-        &mut self,
-        root: &Root,
-        uri: &DriveUri,
-        stage: &mut dyn Write,
-    ) -> Result<File, Error> {
-        let file = self.stat(root, uri)?;
-        if file.kind != Kind::Binary || uri.is_directory() {
-            return Err(Error::Unsupported);
-        }
-        self.download_file(&file, stage)
-    }
-
-    /// Download a file already resolved by ID (recursive walks).
-    pub fn download_by_id(&mut self, id: &str, stage: &mut dyn Write) -> Result<File, Error> {
-        let file = self.metadata(id)?;
+    /// Stream a file into a staging sink. The caller must discard whatever was
+    /// written unless this succeeds.
+    pub fn download_file(&mut self, file: &File, stage: &mut dyn Write) -> Result<(), Error> {
         if file.kind != Kind::Binary {
             return Err(Error::Unsupported);
         }
-        self.download_file(&file, stage)
-    }
-
-    fn download_file(&mut self, file: &File, stage: &mut dyn Write) -> Result<File, Error> {
-        let size = file.bytes.ok_or(Error::Unverifiable)?;
-        // Prefer SHA-256; fall back to MD5 only when the provider
-        // reports no SHA-256. Neither digest present is unverifiable.
-        let (use_sha256, expected_sha, expected_md5) = match (&file.sha256, &file.md5) {
-            (Some(sha), _) => (true, *sha, [0u8; 16]),
-            (None, Some(md5)) => (false, [0u8; 32], *md5),
-            (None, None) => return Err(Error::Unverifiable),
-        };
+        let mut verifier = Verifier::new(file)?;
         let mut body = self.request(Get {
             path: format!("/drive/v3/files/{}", file.id),
             query: vec![("alt", "media".into())],
         })?;
-        let mut received = 0u64;
-        let mut sha = Sha256::new();
-        let mut md5 = md5::Md5::new();
         let mut buffer = [0u8; 64 * 1024];
         loop {
-            let n = body.read(&mut buffer).map_err(|_| Error::Io)?;
+            let n = body.read(&mut buffer).map_err(|_| Error::Retryable)?;
             if n == 0 {
                 break;
             }
-            received = received.checked_add(n as u64).ok_or(Error::Integrity)?;
-            if received > size {
-                return Err(Error::Integrity);
-            }
-            if use_sha256 {
-                sha.update(&buffer[..n]);
-            } else {
-                md5.update(&buffer[..n]);
-            }
+            verifier
+                .write_all(&buffer[..n])
+                .map_err(|_| Error::Integrity)?;
             stage.write_all(&buffer[..n]).map_err(|_| Error::Io)?;
         }
-        let verified = if use_sha256 {
-            let actual: [u8; 32] = sha.finalize().into();
-            actual == expected_sha
+        if verifier.matches() {
+            Ok(())
         } else {
-            let actual: [u8; 16] = md5.finalize().into();
-            actual == expected_md5
-        };
-        if received != size || !verified {
-            return Err(Error::Integrity);
+            Err(Error::Integrity)
         }
-        Ok(file.clone())
     }
 
     fn request(&mut self, request: Get) -> Result<T::Body, Error> {
-        let response = self.transport.get(request).map_err(|_| Error::Io)?;
+        let response = self.transport.get(request).map_err(|error| {
+            if error.kind() == io::ErrorKind::PermissionDenied {
+                Error::Auth
+            } else {
+                Error::Retryable
+            }
+        })?;
         match response.status {
             200 => Ok(response.body),
             401 => Err(Error::Auth),
+            403 => {
+                let mut body = Vec::new();
+                response
+                    .body
+                    .take(64 * 1024)
+                    .read_to_end(&mut body)
+                    .map_err(|_| Error::Retryable)?;
+                Err(if google::rate_limited(&body) {
+                    Error::Retryable
+                } else if google::quota_exceeded(&body) {
+                    Error::Quota
+                } else {
+                    Error::Rejected
+                })
+            }
             404 => Err(Error::Missing),
-            429 | 500..=599 => Err(Error::Retryable),
+            408 | 429 | 500..=599 => Err(Error::Retryable),
             _ => Err(Error::Rejected),
         }
     }
@@ -261,7 +370,7 @@ impl<T: Transport> Drive<T> {
         let mut bytes = Vec::new();
         body.take((MAX_METADATA + 1) as u64)
             .read_to_end(&mut bytes)
-            .map_err(|_| Error::Io)?;
+            .map_err(|_| Error::Retryable)?;
         if bytes.len() > MAX_METADATA {
             return Err(Error::TooManyResults);
         }
@@ -286,8 +395,8 @@ impl<T: Transport> Drive<T> {
 
     fn children(&mut self, parent: &str, name: Option<&str>) -> Result<Vec<File>, Error> {
         let mut file_list = Vec::new();
-        let mut seen_ids = std::collections::BTreeSet::new();
-        let mut seen_tokens = std::collections::BTreeSet::new();
+        let mut seen_ids: Vec<String> = Vec::new();
+        let mut seen_tokens: Vec<String> = Vec::new();
         let mut page_token: Option<String> = None;
         let mut q = format!("'{parent}' in parents and trashed = false");
         if let Some(name) = name {
@@ -317,12 +426,16 @@ impl<T: Transport> Drive<T> {
                     // concrete IDs.
                     if (parent != "root" && !file.parents.iter().any(|id| id == parent))
                         || file.trashed
-                        || name.is_some_and(|name| file.name != name)
                     {
                         return Err(Error::Scope);
                     }
-                    if !seen_ids.insert(file.id.clone()) {
-                        return Err(Error::Malformed);
+                    match seen_ids.binary_search(&file.id) {
+                        Ok(_) => return Err(Error::Malformed),
+                        Err(index) => seen_ids.insert(index, file.id.clone()),
+                    }
+                    // Drive's own name comparison ignores case.
+                    if name.is_some_and(|name| file.name != name) {
+                        continue;
                     }
                     if file_list.len() == MAX_LIST {
                         return Err(Error::TooManyResults);
@@ -339,9 +452,10 @@ impl<T: Transport> Drive<T> {
                 .as_str()
                 .filter(|t| !t.is_empty())
                 .ok_or(Error::Malformed)?;
-            if !seen_tokens.insert(token.to_owned()) {
+            if seen_tokens.iter().any(|seen| seen == token) {
                 return Err(Error::Malformed);
             }
+            seen_tokens.push(token.to_owned());
             page_token = Some(token.to_owned());
         }
         Err(Error::TooManyResults)
@@ -374,19 +488,12 @@ impl<T: Transport> Drive<T> {
     }
 }
 
-/// A single path segment: non-empty, not `.`/`..`, no separators or
-/// control characters. Shared by `find_in` and `find_root_folder`.
 fn validate_name(name: &str) -> Result<(), Error> {
-    if name.is_empty()
-        || name == "."
-        || name == ".."
-        || name
-            .chars()
-            .any(|c| c.is_control() || matches!(c, '/' | '\\'))
-    {
-        return Err(Error::Scope);
+    if valid_segment(name) {
+        Ok(())
+    } else {
+        Err(Error::Scope)
     }
-    Ok(())
 }
 
 fn valid_id(s: &str) -> bool {

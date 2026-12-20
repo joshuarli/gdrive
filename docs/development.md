@@ -1,0 +1,49 @@
+# Development
+
+Rust is pinned in `rust-toolchain.toml`.
+
+```sh
+make lint test
+make install            # release build to ~/.local/bin
+```
+
+The suite needs no network or credentials. `tests/e2e` runs the real binary against a Drive and
+token server on 127.0.0.1, with a fresh home directory per test.
+
+CI tests static binaries on native x86_64 and aarch64 Linux. Reproduce it with Docker using
+`make fetch-ci test-ci`. Dispatch the `ci` workflow to add macOS.
+
+## Release
+
+Dispatch the `release` workflow on `master` once CI is green for that commit:
+
+```sh
+gh workflow run release.yml --repo joshuarli/gdrive --ref master
+```
+
+It tests and builds all three targets, then publishes the prerelease `release-<commit>` with an
+archive per target, the source and `SHA256SUMS`. It refuses to reuse an existing tag. Deploy it
+with `sh sync tools gdrive` from [usr](https://github.com/joshuarli/usr).
+
+## Live qualification
+
+This writes to a real Drive account, so the owner runs or approves it:
+
+```sh
+gdrive auth status
+gdrive mb drive://gdrive-qualification
+head -c 20000000 /dev/urandom > probe
+gdrive cp probe drive://gdrive-qualification/nested/
+gdrive cp probe drive://gdrive-qualification/nested/    # action: skip
+gdrive cp drive://gdrive-qualification/nested/probe restored
+cmp probe restored
+```
+
+Then move the `gdrive-qualification` folder to the trash in Drive.
+
+| Date | Revision | Result |
+| --- | --- | --- |
+| 2026-12-19 | before the rename, `master` | Sign-in and token refresh, `mb`, a 48-byte upload, an identical repeat without a new object, an overwrite that kept the object ID, automatic nested folders, and a byte-identical restore |
+| 2026-12-20 | before the rename, `ddbf45b` | A 20,971,520-byte upload in three chunks, 2.9 s, and a byte-identical restore |
+
+No live run covers a release named gdrive yet.

@@ -87,42 +87,35 @@ impl DriveUri {
         parent
     }
 
-    /// Drop the last segment, keeping the current directory flag.
-    pub fn pop(&mut self) -> Option<String> {
-        self.path.pop()
+    /// The child `name` of this path, as an exact operand.
+    pub fn child(&self, name: &str) -> Self {
+        let mut child = self.clone();
+        child.path.push(name.to_owned());
+        child.directory = false;
+        child
     }
+}
 
-    /// Append a segment, keeping the current directory flag.
-    pub fn push(&mut self, segment: String) {
-        self.path.push(segment);
-    }
+/// Percent-encode path segments the way `drive://` URIs spell them.
+pub fn encode_path(path: &[String]) -> String {
+    let encoded: Vec<String> = path.iter().map(|name| crate::http::encode_query(name)).collect();
+    encoded.join("/")
+}
 
-    /// Mark this URI as a directory operand (trailing-slash form).
-    pub fn mark_directory(&mut self) {
-        self.directory = true;
-    }
-
-    /// Mark this URI as an exact (file) operand.
-    pub fn mark_exact(&mut self) {
-        self.directory = false;
-    }
+/// A name usable as one path segment both on Drive and locally.
+pub fn valid_segment(name: &str) -> bool {
+    !name.is_empty()
+        && name != "."
+        && name != ".."
+        && !name
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '/' | '\\'))
 }
 
 impl fmt::Display for DriveUri {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "drive://{}/", self.root)?;
-        for (i, name) in self.path.iter().enumerate() {
-            if i != 0 {
-                f.write_str("/")?;
-            }
-            for b in name.bytes() {
-                if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
-                    write!(f, "{}", char::from(b))?;
-                } else {
-                    write!(f, "%{b:02X}")?;
-                }
-            }
-        }
+        f.write_str(&encode_path(&self.path))?;
         if self.directory && !self.path.is_empty() {
             f.write_str("/")?;
         }
@@ -146,13 +139,7 @@ fn segment(text: &str) -> Result<String, UriError> {
         }
     }
     let name = String::from_utf8(decoded).map_err(|_| UriError::Encoding)?;
-    if name.is_empty()
-        || name == "."
-        || name == ".."
-        || name
-            .chars()
-            .any(|c| c.is_control() || matches!(c, '/' | '\\'))
-    {
+    if !valid_segment(&name) {
         return Err(UriError::Segment);
     }
     Ok(name)

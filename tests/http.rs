@@ -2,9 +2,9 @@
 //! bounded headers and response reads, dispatch/read deadlines, no
 //! redirect following, and no replay after a dropped connection.
 
-use gcsf::drive::{Get, Transport};
-use gcsf::http::{Http, Timeouts};
-use gcsf::upload::google::{Method, Request, Wire};
+use gdrive::drive::{Get, Transport};
+use gdrive::http::{Http, Timeouts};
+use gdrive::upload::google::{Method, Request, Wire};
 use std::borrow::Cow;
 use std::io::{self, Read, Write};
 use std::net::{TcpListener, TcpStream};

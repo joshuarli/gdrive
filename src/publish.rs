@@ -1,86 +1,86 @@
-//! Atomic local publication: stream a verified download to a
-//! same-directory temporary file, fsync it, then hard-link it into
-//! place. `link(2)` is atomic and fails if the destination already
-//! exists, so an existing target is never clobbered or truncated.
+//! Atomic local publication of a verified download.
 
-use rustix::fs::{AtFlags, linkat};
+use rustix::fs::OFlags;
+use rustix::process::geteuid;
+use sha2::{Digest, Sha256};
+use std::fs::{File, OpenOptions, Permissions};
 use std::io::{self, Write};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 
-/// Stream `source` into a temporary file beside `dest`, fsync, and
-/// link it into place. On any error the destination is untouched and
-/// the temporary file is removed. Returns `AlreadyExists` when the
-/// destination already exists.
+/// What to do when the destination already exists.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Existing {
+    /// Fail with `AlreadyExists` and leave it untouched.
+    Keep,
+    Replace,
+}
+
+/// Stream into an owner-only temporary file beside `dest`, fsync it, and move
+/// it into place. On any error the destination is untouched and the temporary
+/// file is removed. A process killed midway leaves the temporary file, which
+/// the next publish to the same destination reuses.
+///
+/// Fails with `WouldBlock` while another process publishes to `dest`.
 pub fn publish(
     dest: &Path,
-    write_stage: impl FnMut(&mut dyn Write) -> io::Result<()>,
+    existing: Existing,
+    write_stage: impl FnOnce(&mut dyn Write) -> io::Result<()>,
 ) -> io::Result<()> {
-    publish_mode(dest, write_stage, false)
-}
-
-/// Like `publish`, but replaces an existing destination atomically
-/// (rename over) instead of failing with `AlreadyExists`. Used only
-/// when the caller explicitly requested overwrite.
-pub fn publish_overwrite(
-    dest: &Path,
-    write_stage: impl FnMut(&mut dyn Write) -> io::Result<()>,
-) -> io::Result<()> {
-    publish_mode(dest, write_stage, true)
-}
-
-fn publish_mode(
-    dest: &Path,
-    mut write_stage: impl FnMut(&mut dyn Write) -> io::Result<()>,
-    overwrite: bool,
-) -> io::Result<()> {
+    let name = dest.file_name().ok_or(io::ErrorKind::InvalidInput)?;
     let parent = dest
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
-    // Unique per-process temp name including a random suffix so
-    // concurrent publishes into the same directory never collide.
-    let mut suffix = String::new();
-    let mut bytes = [0u8; 8];
-    if getrandom::fill(&mut bytes).is_ok() {
-        suffix = bytes.iter().map(|b| format!("{b:02x}")).collect();
-    }
-    let tmp = parent.join(format!(".gcsf-{}-{}", std::process::id(), suffix));
-    let result = (|| {
-        {
-            let mut file = std::fs::File::create(&tmp)?;
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-            }
-            write_stage(&mut file)?;
-            file.sync_all()?;
+    let hash: String = Sha256::digest(name.as_encoded_bytes())
+        .iter()
+        .take(8)
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let tmp = parent.join(format!(".gdrive-{hash}.partial"));
+    let mut stage = open_stage(&tmp)?;
+    let result = (|| -> io::Result<()> {
+        write_stage(&mut stage)?;
+        stage.sync_all()?;
+        match existing {
+            Existing::Replace => std::fs::rename(&tmp, dest)?,
+            Existing::Keep => std::fs::hard_link(&tmp, dest)?,
         }
-        if overwrite {
-            rustix::fs::renameat(rustix::fs::CWD, &tmp, rustix::fs::CWD, dest)?;
-        } else {
-            // linkat requires both paths; use the raw syscall so the
-            // destination is created only if it does not already exist.
-            linkat(
-                rustix::fs::CWD,
-                &tmp,
-                rustix::fs::CWD,
-                dest,
-                AtFlags::empty(),
-            )?;
-        }
-        sync_dir(parent)
+        Ok(())
     })();
-    match result {
-        Ok(()) => {
-            let _ = std::fs::remove_file(&tmp);
-            Ok(())
-        }
-        Err(e) => {
-            let _ = std::fs::remove_file(&tmp);
-            Err(e)
-        }
+    if result.is_err() || existing == Existing::Keep {
+        let _ = std::fs::remove_file(&tmp);
     }
+    result?;
+    sync_dir(parent)
+}
+
+/// Open and lock the staging file. Its name is predictable, so it is used only
+/// if it is an unshared file of this user.
+fn open_stage(path: &Path) -> io::Result<File> {
+    let file = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .custom_flags((OFlags::NOFOLLOW | OFlags::NONBLOCK).bits() as i32)
+        .open(path)?;
+    file.try_lock().map_err(|error| match error {
+        std::fs::TryLockError::WouldBlock => io::ErrorKind::WouldBlock.into(),
+        std::fs::TryLockError::Error(error) => error,
+    })?;
+    let held = file.metadata()?;
+    if !held.is_file() || held.uid() != geteuid().as_raw() {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    // The previous holder may have published this very file before releasing it.
+    let current = std::fs::symlink_metadata(path).map_err(|_| io::ErrorKind::WouldBlock)?;
+    if held.nlink() != 1 || (held.dev(), held.ino()) != (current.dev(), current.ino()) {
+        return Err(io::ErrorKind::WouldBlock.into());
+    }
+    file.set_permissions(Permissions::from_mode(0o600))?;
+    file.set_len(0)?;
+    Ok(file)
 }
 
 fn sync_dir(path: &Path) -> io::Result<()> {
@@ -96,26 +96,51 @@ mod tests {
     fn publishes_once_and_preserves_existing_destination() {
         let dir = tempfile::tempdir().unwrap();
         let dest = dir.path().join("out.bin");
-        publish(&dest, |stage| stage.write_all(b"first")).unwrap();
+        publish(&dest, Existing::Keep, |stage| stage.write_all(b"first")).unwrap();
         assert_eq!(std::fs::read(&dest).unwrap(), b"first");
-        let error = publish(&dest, |stage| stage.write_all(b"second")).unwrap_err();
+        let error = publish(&dest, Existing::Keep, |stage| stage.write_all(b"second")).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
         assert_eq!(std::fs::read(&dest).unwrap(), b"first");
-        assert!(
-            std::fs::read_dir(dir.path())
-                .unwrap()
-                .map(|e| e.unwrap().file_name())
-                .collect::<Vec<_>>()
-                .iter()
-                .all(|name| name != ".gcsf-0-0")
-        );
+        publish(&dest, Existing::Replace, |stage| stage.write_all(b"third")).unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), b"third");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn leftover_stage_is_reused_and_a_live_one_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("out.bin");
+        publish(&dest, Existing::Keep, |stage| {
+            stage.write_all(b"whole")?;
+            let busy = publish(&dest, Existing::Replace, |_| Ok(())).unwrap_err();
+            assert_eq!(busy.kind(), io::ErrorKind::WouldBlock);
+            let tmp = std::fs::read_dir(dir.path())?.next().unwrap()?.path();
+            std::fs::copy(&tmp, dir.path().join("crashed"))?;
+            Ok(())
+        })
+        .unwrap();
+        let tmp = {
+            let mut name = None;
+            publish(&dest, Existing::Replace, |_| {
+                name = std::fs::read_dir(dir.path())?
+                    .map(|entry| entry.unwrap().path())
+                    .find(|path| path.extension().is_some_and(|e| e == "partial"));
+                Err(io::Error::other("stop"))
+            })
+            .unwrap_err();
+            name.unwrap()
+        };
+        std::fs::rename(dir.path().join("crashed"), &tmp).unwrap();
+        publish(&dest, Existing::Replace, |stage| stage.write_all(b"new")).unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), b"new");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
     #[test]
     fn failed_stage_leaves_no_destination_or_temp() {
         let dir = tempfile::tempdir().unwrap();
         let dest = dir.path().join("out.bin");
-        let error = publish(&dest, |stage| {
+        let error = publish(&dest, Existing::Keep, |stage| {
             stage.write_all(b"partial")?;
             Err(io::Error::other("boom"))
         })

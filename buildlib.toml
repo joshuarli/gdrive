@@ -3,22 +3,16 @@ tools = ["rust"]
 jobs = 1
 
 [profiles.dev]
-checks = ["format", "lint", "test"]
-
-[checks.format]
-command = ["make", "rust-fmt"]
-level = "local"
-timeout = 30
-hint = "Use the pinned Rust toolchain and rustfmt component."
+checks = ["lint", "test"]
 
 [checks.lint]
-command = ["make", "rust-lint"]
+command = ["make", "lint"]
 level = "local"
 timeout = 240
 hint = "Use the pinned Rust toolchain and clippy component."
 
 [checks.test]
-command = ["make", "rust-test"]
+command = ["make", "test"]
 level = "local"
 timeout = 240
-hint = "Run make rust-test directly for compiler and test diagnostics."
+hint = "Run make test directly for compiler and test diagnostics."
