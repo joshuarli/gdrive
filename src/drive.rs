@@ -167,6 +167,11 @@ impl<T: Transport> Drive<T> {
         self.children(&folder.id, None)
     }
 
+    /// List direct children of a folder by ID (recursive walks).
+    pub fn children_of(&mut self, folder_id: &str) -> Result<Vec<File>, Error> {
+        self.children(folder_id, None)
+    }
+
     pub fn stat(&mut self, root: &Root, uri: &DriveUri) -> Result<File, Error> {
         let (record, parent) = self.resolve(root, uri)?;
         let Some(parent) = parent else {
@@ -196,6 +201,19 @@ impl<T: Transport> Drive<T> {
         if file.kind != Kind::Binary || uri.is_directory() {
             return Err(Error::Unsupported);
         }
+        self.download_file(&file, stage)
+    }
+
+    /// Download a file already resolved by ID (recursive walks).
+    pub fn download_by_id(&mut self, id: &str, stage: &mut dyn Write) -> Result<File, Error> {
+        let file = self.metadata(id)?;
+        if file.kind != Kind::Binary {
+            return Err(Error::Unsupported);
+        }
+        self.download_file(&file, stage)
+    }
+
+    fn download_file(&mut self, file: &File, stage: &mut dyn Write) -> Result<File, Error> {
         let size = file.bytes.ok_or(Error::Unverifiable)?;
         // Prefer SHA-256; fall back to MD5 only when the provider
         // reports no SHA-256. Neither digest present is unverifiable.
@@ -238,7 +256,7 @@ impl<T: Transport> Drive<T> {
         if received != size || !verified {
             return Err(Error::Integrity);
         }
-        Ok(file)
+        Ok(file.clone())
     }
 
     fn request(&mut self, request: Get) -> Result<T::Body, Error> {

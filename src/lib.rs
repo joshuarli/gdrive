@@ -15,11 +15,15 @@ use std::path::PathBuf;
 use uri::DriveUri;
 
 /// A locally parsed operation, not a resolved or executable transfer plan.
+#[derive(Clone)]
 pub enum Command {
     List(DriveUri),
     Stat(DriveUri),
     Upload(PathBuf, DriveUri),
     Download(DriveUri, PathBuf),
+    /// Nondeleting local-to-Drive tree sync: every local file ends
+    /// present with matching content; remote-only entries are kept.
+    Sync(PathBuf, DriveUri),
 }
 
 impl Command {
@@ -28,6 +32,7 @@ impl Command {
             Self::List(_) => "ls",
             Self::Stat(_) => "stat",
             Self::Upload(..) | Self::Download(..) => "cp",
+            Self::Sync(..) => "sync",
         }
     }
 
@@ -35,6 +40,7 @@ impl Command {
         match self {
             Self::Upload(..) => Some("upload"),
             Self::Download(..) => Some("download"),
+            Self::Sync(..) => Some("sync"),
             _ => None,
         }
     }
@@ -44,7 +50,8 @@ impl Command {
             Self::List(remote)
             | Self::Stat(remote)
             | Self::Upload(_, remote)
-            | Self::Download(remote, _) => remote,
+            | Self::Download(remote, _)
+            | Self::Sync(_, remote) => remote,
         }
     }
 }

@@ -91,6 +91,21 @@ impl DriveUri {
     pub fn pop(&mut self) -> Option<String> {
         self.path.pop()
     }
+
+    /// Append a segment, keeping the current directory flag.
+    pub fn push(&mut self, segment: String) {
+        self.path.push(segment);
+    }
+
+    /// Mark this URI as a directory operand (trailing-slash form).
+    pub fn mark_directory(&mut self) {
+        self.directory = true;
+    }
+
+    /// Mark this URI as an exact (file) operand.
+    pub fn mark_exact(&mut self) {
+        self.directory = false;
+    }
 }
 
 impl fmt::Display for DriveUri {

@@ -545,6 +545,7 @@ fn live_backend_upload_ls_stat_and_verified_download() {
         profile: Some("personal".into()),
         dry_run: false,
         overwrite: false,
+        recursive: false,
     });
     assert!(result.is_ok(), "{result:?}");
     {
@@ -566,6 +567,7 @@ fn live_backend_upload_ls_stat_and_verified_download() {
         profile: Some("personal".into()),
         dry_run: false,
         overwrite: false,
+        recursive: false,
     });
     let Success::List(files) = result.unwrap() else {
         panic!("expected list")
@@ -578,6 +580,7 @@ fn live_backend_upload_ls_stat_and_verified_download() {
         profile: Some("personal".into()),
         dry_run: false,
         overwrite: false,
+        recursive: false,
     });
     let Success::Stat(file) = result.unwrap() else {
         panic!("expected stat")
@@ -594,6 +597,7 @@ fn live_backend_upload_ls_stat_and_verified_download() {
         profile: Some("personal".into()),
         dry_run: false,
         overwrite: false,
+        recursive: false,
     });
     assert!(result.is_ok(), "{result:?}");
     assert_eq!(std::fs::read(&dest).unwrap(), data);
@@ -605,6 +609,7 @@ fn live_backend_upload_ls_stat_and_verified_download() {
         profile: Some("personal".into()),
         dry_run: false,
         overwrite: false,
+        recursive: false,
     });
     assert!(again.is_err(), "second download must not clobber");
     assert_eq!(std::fs::read(&dest).unwrap(), data);
@@ -636,6 +641,7 @@ fn identical_is_noop_overwrite_keeps_stable_id_and_zero_byte_uploads() {
             profile: Some("personal".into()),
             dry_run: false,
             overwrite,
+            recursive: false,
         })
     };
     let first = upload(&mut backend, false).unwrap();
@@ -673,6 +679,7 @@ fn identical_is_noop_overwrite_keeps_stable_id_and_zero_byte_uploads() {
         profile: Some("personal".into()),
         dry_run: false,
         overwrite: false,
+        recursive: false,
     });
     let Success::Copy(zero_file) = zero.unwrap() else {
         panic!("expected copy")
@@ -704,6 +711,7 @@ fn upload_creates_missing_intermediate_folders() {
         profile: Some("personal".into()),
         dry_run: false,
         overwrite: false,
+        recursive: false,
     });
     assert!(result.is_ok(), "{result:?}");
     {
@@ -723,6 +731,50 @@ fn upload_creates_missing_intermediate_folders() {
             "file uploaded"
         );
     }
+    server.stop();
+}
+
+#[test]
+fn dry_run_plans_missing_intermediate_folders_without_mutating() {
+    let server = server();
+    let home = tempfile::tempdir().unwrap();
+    seed_root(&server, "root-id");
+    bind_root(home.path(), "root-id");
+    seed_token(home.path());
+    let mut backend = Live::with_base(
+        "personal".into(),
+        home.path().to_path_buf(),
+        server.base.clone(),
+    );
+    let local = home.path().join("deep.bin");
+    std::fs::write(&local, b"deep").unwrap();
+    let result = backend.execute(Request {
+        command: gcsf::Command::Upload(
+            local,
+            gcsf::uri::DriveUri::parse("drive://archives/a/b/deep.bin").unwrap(),
+        ),
+        profile: Some("personal".into()),
+        dry_run: true,
+        overwrite: false,
+        recursive: false,
+    });
+    let Success::Planned { create_folders, .. } = result.unwrap() else {
+        panic!("expected planned")
+    };
+    assert_eq!(create_folders, vec!["a".to_string(), "b".to_string()]);
+    assert_eq!(
+        server.state.lock().unwrap().len(),
+        1,
+        "no folder was created"
+    );
+    assert!(
+        !server
+            .requests
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(m, _)| m == "POST")
+    );
     server.stop();
 }
 
@@ -748,10 +800,15 @@ fn dry_run_upload_makes_no_mutation() {
         profile: Some("personal".into()),
         dry_run: true,
         overwrite: false,
+        recursive: false,
     });
-    let Success::Planned(_) = result.unwrap() else {
+    let Success::Planned { create_folders, .. } = result.unwrap() else {
         panic!("expected planned")
     };
+    assert!(
+        create_folders.is_empty(),
+        "existing parent plans no folders"
+    );
     assert_eq!(
         server.state.lock().unwrap().len(),
         1,
@@ -764,6 +821,189 @@ fn dry_run_upload_makes_no_mutation() {
             .unwrap()
             .iter()
             .any(|(m, _)| m == "POST")
+    );
+    server.stop();
+}
+
+#[test]
+fn recursive_upload_then_download_tree() {
+    let server = server();
+    let home = tempfile::tempdir().unwrap();
+    seed_root(&server, "root-id");
+    bind_root(home.path(), "root-id");
+    seed_token(home.path());
+    let mut backend = Live::with_base(
+        "personal".into(),
+        home.path().to_path_buf(),
+        server.base.clone(),
+    );
+    // Local tree: nested folders with files at two levels.
+    let src = home.path().join("src");
+    std::fs::create_dir_all(src.join("sub/deep")).unwrap();
+    std::fs::write(src.join("top.txt"), b"top").unwrap();
+    std::fs::write(src.join("sub/mid.txt"), b"mid").unwrap();
+    std::fs::write(src.join("sub/deep/bottom.txt"), b"bottom").unwrap();
+
+    let up = backend.execute(Request {
+        command: gcsf::Command::Upload(
+            src.clone(),
+            gcsf::uri::DriveUri::parse("drive://archives/tree/").unwrap(),
+        ),
+        profile: Some("personal".into()),
+        dry_run: false,
+        overwrite: false,
+        recursive: true,
+    });
+    assert!(up.is_ok(), "{up:?}");
+
+    // Three files landed, folders created, names exact.
+    let state = server.state.lock().unwrap();
+    let names: Vec<String> = state.values().map(|s| s.name.clone()).collect();
+    drop(state);
+    assert!(names.iter().any(|n| n == "top.txt"), "top.txt uploaded");
+    assert!(names.iter().any(|n| n == "mid.txt"), "mid.txt uploaded");
+    assert!(
+        names.iter().any(|n| n == "bottom.txt"),
+        "bottom.txt uploaded"
+    );
+    assert!(names.iter().any(|n| n == "sub"), "sub folder created");
+    assert!(names.iter().any(|n| n == "deep"), "deep folder created");
+
+    // Recursive download restores the tree byte-for-byte.
+    let dst = home.path().join("dst");
+    let down = backend.execute(Request {
+        command: gcsf::Command::Download(
+            gcsf::uri::DriveUri::parse("drive://archives/tree/").unwrap(),
+            dst.clone(),
+        ),
+        profile: Some("personal".into()),
+        dry_run: false,
+        overwrite: false,
+        recursive: true,
+    });
+    assert!(down.is_ok(), "{down:?}");
+    assert_eq!(std::fs::read(dst.join("top.txt")).unwrap(), b"top");
+    assert_eq!(std::fs::read(dst.join("sub/mid.txt")).unwrap(), b"mid");
+    assert_eq!(
+        std::fs::read(dst.join("sub/deep/bottom.txt")).unwrap(),
+        b"bottom"
+    );
+    server.stop();
+}
+
+#[test]
+fn recursive_download_without_overwrite_preserves_existing() {
+    let server = server();
+    let home = tempfile::tempdir().unwrap();
+    seed_root(&server, "root-id");
+    bind_root(home.path(), "root-id");
+    seed_token(home.path());
+    let mut backend = Live::with_base(
+        "personal".into(),
+        home.path().to_path_buf(),
+        server.base.clone(),
+    );
+    // Seed one file directly in the fake state.
+    server.state.lock().unwrap().insert(
+        "f1".to_owned(),
+        Stored {
+            id: "f1".to_owned(),
+            name: "only.txt".to_owned(),
+            parents: vec!["root-id".to_owned()],
+            bytes: b"remote".to_vec(),
+            trashed: false,
+            folder: false,
+        },
+    );
+    let dst = home.path().join("dst");
+    std::fs::create_dir_all(&dst).unwrap();
+    std::fs::write(dst.join("only.txt"), b"local").unwrap();
+    let err = backend.execute(Request {
+        command: gcsf::Command::Download(
+            gcsf::uri::DriveUri::parse("drive://archives/").unwrap(),
+            dst.clone(),
+        ),
+        profile: Some("personal".into()),
+        dry_run: false,
+        overwrite: false,
+        recursive: true,
+    });
+    assert!(err.is_err(), "existing destination must be preserved");
+    assert_eq!(std::fs::read(dst.join("only.txt")).unwrap(), b"local");
+    // With --overwrite the remote wins.
+    let ok = backend.execute(Request {
+        command: gcsf::Command::Download(
+            gcsf::uri::DriveUri::parse("drive://archives/").unwrap(),
+            dst.clone(),
+        ),
+        profile: Some("personal".into()),
+        dry_run: false,
+        overwrite: true,
+        recursive: true,
+    });
+    assert!(ok.is_ok(), "{ok:?}");
+    assert_eq!(std::fs::read(dst.join("only.txt")).unwrap(), b"remote");
+    server.stop();
+}
+
+#[test]
+fn sync_uploads_changed_and_skips_identical_without_deleting() {
+    let server = server();
+    let home = tempfile::tempdir().unwrap();
+    seed_root(&server, "root-id");
+    bind_root(home.path(), "root-id");
+    seed_token(home.path());
+    let mut backend = Live::with_base(
+        "personal".into(),
+        home.path().to_path_buf(),
+        server.base.clone(),
+    );
+    // Remote-only file: sync must never delete it.
+    server.state.lock().unwrap().insert(
+        "remote-only".to_owned(),
+        Stored {
+            id: "remote-only".to_owned(),
+            name: "keep.txt".to_owned(),
+            parents: vec!["root-id".to_owned()],
+            bytes: b"keep".to_vec(),
+            trashed: false,
+            folder: false,
+        },
+    );
+    let src = home.path().join("src");
+    std::fs::create_dir_all(&src).unwrap();
+    std::fs::write(src.join("new.txt"), b"new").unwrap();
+    std::fs::write(src.join("same.txt"), b"same").unwrap();
+    let run_sync = |backend: &mut Live| {
+        backend.execute(Request {
+            command: gcsf::Command::Sync(
+                src.clone(),
+                gcsf::uri::DriveUri::parse("drive://archives/").unwrap(),
+            ),
+            profile: Some("personal".into()),
+            dry_run: false,
+            overwrite: false,
+            recursive: false,
+        })
+    };
+    assert!(run_sync(&mut backend).is_ok());
+    let state = server.state.lock().unwrap();
+    assert!(
+        state.contains_key("remote-only"),
+        "remote-only entry preserved"
+    );
+    let new_count = state.values().filter(|s| s.name == "new.txt").count();
+    assert_eq!(new_count, 1);
+    drop(state);
+    // Second sync: identical content -> no new create sessions.
+    let before = server.requests.lock().unwrap().len();
+    assert!(run_sync(&mut backend).is_ok());
+    let new_requests = server.requests.lock().unwrap()[before..].to_vec();
+    assert!(
+        !new_requests
+            .iter()
+            .any(|(m, _)| m == "POST" && !m.contains("upload")),
+        "identical sync made no upload initiation: {new_requests:?}"
     );
     server.stop();
 }

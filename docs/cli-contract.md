@@ -124,3 +124,62 @@ The first `login` imports and persists the client under
 transparently, and bare `gcsf login` re-consents with the saved client.
 Trash the smoke folder afterwards (never permanent-delete outside a
 disposable test directory).
+
+## Qualification evidence
+
+- Loopback fake-Drive tests (`tests/backend.rs`) drive the real `Live`
+  backend end to end: `mb`, resumable upload, `ls`/`stat`, verified
+  download, identical no-op, stable-ID overwrite, zero-byte, nested
+  auto-create, recursive tree round-trip, and nondeleting sync.
+- `tests/fake-upload.rs` covers lost acknowledgments, expired sessions,
+  checkpoint faults, and interrupted resumes.
+- Native qualification: CI (`rust-groundwork.yml`) builds and tests
+  macOS arm64 and both musl targets, verifying static ELF linkage.
+- Live qualification is recorded only when a receipt exists in
+  `docs/live-receipts/` (see the procedure below). A green offline
+  suite is not a live claim.
+
+## Owner-operated qualification procedure
+
+One-time setup (Google Cloud Console, personal project):
+
+1. Enable the Drive API; create an OAuth client ID of type **Desktop app**.
+2. Download the client JSON.
+
+Then:
+
+```sh
+make rust-build
+./target/release/gcsf login --client-json ~/Downloads/client_secret_*.json --profile personal
+./target/release/gcsf auth status --json --profile personal   # expect authenticated
+./target/release/gcsf mb drive://gcsf-qualification --json --profile personal
+printf 'qualification %s\n' "$(date -u +%FT%TZ)" > /tmp/gcsf-qualification.txt
+./target/release/gcsf cp /tmp/gcsf-qualification.txt drive://gcsf-qualification/probe.txt --json --profile personal
+./target/release/gcsf cp drive://gcsf-qualification/probe.txt /tmp/gcsf-qualification-restored.txt --json --profile personal
+cmp /tmp/gcsf-qualification.txt /tmp/gcsf-qualification-restored.txt
+```
+
+Record the `--json` receipts (paths, IDs, checksums, timestamps) under
+`docs/live-receipts/`. Trash the `gcsf-qualification` folder afterwards
+(never permanent-delete outside a disposable test directory). A second
+run of the `cp` is an identical no-op; `--overwrite` after editing the
+local file keeps the same Drive ID.
+
+## Letterboxd integration (P3, not yet wired)
+
+The consumer lives in `~/repos/extensions/letterboxd-archive-cli` (TypeScript
+crawler + shell watchdog). Its watchdog already produces a consistent
+SQLite online backup every two hours to `letterboxd.sqlite.backup`.
+The intended integration, per the roadmap, is an opt-in transport in
+that repo: stage the backup plus a hash manifest in a separate job,
+then `gcsf sync <stage> drive://archives/letterboxd/` (reverse `cp -r`
+for restore). No gcsf-side change is needed; the CLI contract above is
+the whole interface. Wiring it, and any crawl restart, is owner-gated
+and out of scope here.
+
+## Legacy retirement (P4, not started)
+
+Swift/C/macFUSE sources, `Package.swift`, signing, and the fixture
+server are untouched and remain the recovery oracle. Retirement is
+owner-gated: only after a clean-host Rust qualification receipt, a
+migration of any pending staged writes, and explicit acceptance.

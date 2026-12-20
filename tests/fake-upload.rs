@@ -545,7 +545,7 @@ fn cli_dispatch_lists_stats_and_publishes_only_verified_fake_media() {
                     })?;
                     Ok(Success::Copy(file))
                 }
-                Command::Upload(..) => Err(Failure::Unavailable),
+                Command::Upload(..) | Command::Sync(..) => Err(Failure::Unavailable),
             }
         }
     }

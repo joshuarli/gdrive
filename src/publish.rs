@@ -13,19 +13,38 @@ use std::path::Path;
 /// destination already exists.
 pub fn publish(
     dest: &Path,
+    write_stage: impl FnMut(&mut dyn Write) -> io::Result<()>,
+) -> io::Result<()> {
+    publish_mode(dest, write_stage, false)
+}
+
+/// Like `publish`, but replaces an existing destination atomically
+/// (rename over) instead of failing with `AlreadyExists`. Used only
+/// when the caller explicitly requested overwrite.
+pub fn publish_overwrite(
+    dest: &Path,
+    write_stage: impl FnMut(&mut dyn Write) -> io::Result<()>,
+) -> io::Result<()> {
+    publish_mode(dest, write_stage, true)
+}
+
+fn publish_mode(
+    dest: &Path,
     mut write_stage: impl FnMut(&mut dyn Write) -> io::Result<()>,
+    overwrite: bool,
 ) -> io::Result<()> {
     let parent = dest
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
-    let tmp = parent.join(format!(".gcsf-{}-{}", std::process::id(), {
-        use std::time::{SystemTime, UNIX_EPOCH};
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0)
-    }));
+    // Unique per-process temp name including a random suffix so
+    // concurrent publishes into the same directory never collide.
+    let mut suffix = String::new();
+    let mut bytes = [0u8; 8];
+    if getrandom::fill(&mut bytes).is_ok() {
+        suffix = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    }
+    let tmp = parent.join(format!(".gcsf-{}-{}", std::process::id(), suffix));
     let result = (|| {
         {
             let mut file = std::fs::File::create(&tmp)?;
@@ -37,15 +56,19 @@ pub fn publish(
             write_stage(&mut file)?;
             file.sync_all()?;
         }
-        // linkat requires both paths; use the raw syscall so the
-        // destination is created only if it does not already exist.
-        linkat(
-            rustix::fs::CWD,
-            &tmp,
-            rustix::fs::CWD,
-            dest,
-            AtFlags::empty(),
-        )?;
+        if overwrite {
+            rustix::fs::renameat(rustix::fs::CWD, &tmp, rustix::fs::CWD, dest)?;
+        } else {
+            // linkat requires both paths; use the raw syscall so the
+            // destination is created only if it does not already exist.
+            linkat(
+                rustix::fs::CWD,
+                &tmp,
+                rustix::fs::CWD,
+                dest,
+                AtFlags::empty(),
+            )?;
+        }
         sync_dir(parent)
     })();
     match result {

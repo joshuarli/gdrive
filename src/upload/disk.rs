@@ -241,7 +241,6 @@ fn invalid(message: &'static str) -> io::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::{Arc, Barrier};
 
     fn intent() -> Intent {
         Intent {
@@ -292,22 +291,16 @@ mod tests {
 
     #[test]
     fn concurrent_saves_from_two_openers_are_serialized_by_lock() {
-        // Both openers race; only one holds the flock, so saves from
-        // the winner are the only ones recorded.
+        // Hold the first opener across a second open attempt. The
+        // second must fail while the first holds the flock; releasing
+        // the first must let a fresh open succeed. A thread that
+        // drops its opener before the other attempts would see the
+        // lock free, so the first handle stays alive here.
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("up");
-        let barrier = Arc::new(Barrier::new(2));
-        let handles: Vec<_> = (0..2)
-            .map(|_| {
-                let path = path.clone();
-                let barrier = barrier.clone();
-                std::thread::spawn(move || {
-                    barrier.wait();
-                    DiskCheckpoint::open(&path).is_ok()
-                })
-            })
-            .collect();
-        let results: Vec<bool> = handles.into_iter().map(|h| h.join().unwrap()).collect();
-        assert_eq!(results.iter().filter(|&&ok| ok).count(), 1);
+        let first = DiskCheckpoint::open(&path).unwrap();
+        assert!(DiskCheckpoint::open(&path).is_err());
+        drop(first);
+        assert!(DiskCheckpoint::open(&path).is_ok());
     }
 }

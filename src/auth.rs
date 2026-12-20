@@ -18,7 +18,10 @@ use std::time::{Duration, Instant};
 
 pub const AUTH_URL: &str = "https://accounts.google.com/o/oauth2/v2/auth";
 pub const TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
-pub const SCOPE: &str = "https://www.googleapis.com/auth/drive.file";
+/// `drive.file` is the only Drive access. `openid email` makes the
+/// token endpoint return an `id_token` so the account email can be
+/// verified instead of guessed from the profile name.
+pub const SCOPE: &str = "openid email https://www.googleapis.com/auth/drive.file";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AuthError {
@@ -381,70 +384,6 @@ pub fn profile_dir(home: &Path, profile: &str) -> PathBuf {
     home.join(".gcsf").join("profiles").join(profile)
 }
 
-/// Token-source boundary between auth and HTTP: lazily refreshes when
-/// expired. Only access tokens leave this type.
-pub struct Refresher<'a, S: TokenStore> {
-    pub store: &'a S,
-    pub creds: ClientCreds,
-    pub token_url: String,
-}
-
-impl<S: TokenStore> Refresher<'_, S> {
-    pub fn access_token(
-        &mut self,
-        transport: &mut impl crate::http::Exchange,
-    ) -> Result<String, AuthError> {
-        let Some(mut token) = self.store.load()? else {
-            return Err(AuthError::NoToken);
-        };
-        if token
-            .expires_at
-            .is_some_and(|expires| expires > Instant::now() + Duration::from_secs(30))
-        {
-            return Ok(token.access.clone());
-        }
-        let Some(refresh) = token.refresh.clone() else {
-            return Err(AuthError::NoToken);
-        };
-        let params = [
-            ("grant_type", "refresh_token"),
-            ("client_id", self.creds.client_id.as_str()),
-            ("refresh_token", refresh.as_str()),
-        ];
-        let body = params
-            .iter()
-            .map(|(k, v)| {
-                format!(
-                    "{}={}",
-                    crate::http::encode_query(k),
-                    crate::http::encode_query(v)
-                )
-            })
-            .collect::<Vec<_>>()
-            .join("&");
-        let reply = transport
-            .post_form(&self.token_url, &body)
-            .map_err(|_| AuthError::RefreshFailed)?;
-        let parsed: Value =
-            serde_json::from_slice(&reply.body).map_err(|_| AuthError::RefreshFailed)?;
-        let access = parsed
-            .get("access_token")
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-            .ok_or(AuthError::RefreshFailed)?;
-        token.access = access.to_owned();
-        if let Some(scope) = parsed.get("scope").and_then(Value::as_str) {
-            token.scope = scope.to_owned();
-        }
-        token.expires_at = parsed
-            .get("expires_in")
-            .and_then(Value::as_u64)
-            .map(|s| Instant::now() + Duration::from_secs(s));
-        self.store.save(&token)?;
-        Ok(token.access.clone())
-    }
-}
-
 fn percent_decode(text: &str) -> Result<String, AuthError> {
     let mut out = Vec::with_capacity(text.len());
     let mut bytes = text.bytes();
@@ -491,9 +430,32 @@ pub fn wait_for_callback(
         }
         match listener.accept() {
             Ok((mut stream, _)) => {
+                // Accepted sockets inherit O_NONBLOCK from the listener
+                // on some platforms; poll reads until the deadline
+                // instead of failing on the first WouldBlock.
                 let mut buf = [0u8; 4096];
-                let n = stream.read(&mut buf).map_err(AuthError::from)?;
-                let request = String::from_utf8_lossy(&buf[..n]);
+                let mut filled = 0usize;
+                loop {
+                    if Instant::now() > deadline {
+                        return Err(AuthError::Timeout);
+                    }
+                    match stream.read(&mut buf[filled..]) {
+                        Ok(0) => break,
+                        Ok(n) => {
+                            filled += n;
+                            if filled >= buf.len()
+                                || buf[..filled].windows(4).any(|w| w == b"\r\n\r\n")
+                            {
+                                break;
+                            }
+                        }
+                        Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                            std::thread::sleep(Duration::from_millis(10));
+                        }
+                        Err(e) => return Err(AuthError::from(e)),
+                    }
+                }
+                let request = String::from_utf8_lossy(&buf[..filled]);
                 let first_line = request.lines().next().unwrap_or("");
                 let Some(target) = first_line.split_whitespace().nth(1) else {
                     continue;
@@ -568,6 +530,17 @@ pub fn refresh_token(
         .map_err(|_| AuthError::RefreshFailed)?;
     let parsed: Value =
         serde_json::from_slice(&reply.body).map_err(|_| AuthError::RefreshFailed)?;
+    parse_token_response(&parsed, Some(refresh.to_owned()))
+}
+
+/// Decode a token-endpoint response into a `Token`. Account identity
+/// comes only from a signed `id_token`'s email claim; callers merge
+/// the previous account when a grant does not return one (refresh
+/// grants do not return an `id_token`).
+fn parse_token_response(
+    parsed: &Value,
+    fallback_refresh: Option<String>,
+) -> Result<Token, AuthError> {
     let access = parsed
         .get("access_token")
         .and_then(Value::as_str)
@@ -575,7 +548,12 @@ pub fn refresh_token(
         .ok_or(AuthError::RefreshFailed)?;
     Ok(Token {
         access: access.to_owned(),
-        refresh: Some(refresh.to_owned()),
+        refresh: parsed
+            .get("refresh_token")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .or(fallback_refresh),
         expires_at: parsed
             .get("expires_in")
             .and_then(Value::as_u64)
@@ -583,9 +561,22 @@ pub fn refresh_token(
         scope: parsed
             .get("scope")
             .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
             .unwrap_or(SCOPE)
             .to_owned(),
-        account: None,
+        account: parsed
+            .get("id_token")
+            .and_then(|v| v.as_str())
+            .and_then(|jwt| {
+                let payload = jwt.split('.').nth(1)?;
+                let decoded = decode_b64url(payload);
+                let value: Value = serde_json::from_slice(&decoded).ok()?;
+                value
+                    .get("email")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+            }),
     })
 }
 
@@ -616,39 +607,7 @@ pub fn exchange_code(
         .post_form(token_url, &body)
         .map_err(|_| AuthError::Invalid)?;
     let parsed: Value = serde_json::from_slice(&reply.body).map_err(|_| AuthError::Invalid)?;
-    let access = parsed
-        .get("access_token")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .ok_or(AuthError::Invalid)?;
-    Ok(Token {
-        access: access.to_owned(),
-        refresh: parsed
-            .get("refresh_token")
-            .and_then(Value::as_str)
-            .map(str::to_owned),
-        expires_at: parsed
-            .get("expires_in")
-            .and_then(Value::as_u64)
-            .map(|s| Instant::now() + Duration::from_secs(s)),
-        scope: parsed
-            .get("scope")
-            .and_then(Value::as_str)
-            .unwrap_or(SCOPE)
-            .to_owned(),
-        account: parsed
-            .get("id_token")
-            .and_then(|v| v.as_str())
-            .and_then(|jwt| {
-                let payload = jwt.split('.').nth(1)?;
-                let decoded = decode_b64url(payload);
-                let value: Value = serde_json::from_slice(&decoded).ok()?;
-                value
-                    .get("email")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned)
-            }),
-    })
+    parse_token_response(&parsed, None)
 }
 
 fn decode_b64url(text: &str) -> Vec<u8> {
@@ -688,6 +647,27 @@ mod tests {
         assert_eq!(challenge.len(), 43);
         let expected = base64url(Sha256::digest(verifier.as_bytes()).as_slice());
         assert_eq!(challenge, expected);
+    }
+
+    #[test]
+    fn token_response_extracts_account_from_id_token() {
+        let payload = base64url(b"{\"email\":\"joshua.r.li.98@gmail.com\",\"aud\":\"cid\"}");
+        let parsed: Value = serde_json::from_str(&format!(
+            r#"{{"access_token":"ya29.x","refresh_token":"1//r","expires_in":3600,"scope":"{SCOPE}","id_token":"h.{payload}.s"}}"#
+        ))
+        .unwrap();
+        let token = parse_token_response(&parsed, None).unwrap();
+        assert_eq!(token.account.as_deref(), Some("joshua.r.li.98@gmail.com"));
+        assert_eq!(token.refresh.as_deref(), Some("1//r"));
+    }
+
+    #[test]
+    fn refresh_preserves_previous_refresh_token_when_response_omits_it() {
+        let parsed: Value =
+            serde_json::from_str(r#"{"access_token":"ya29.y","expires_in":1800}"#).unwrap();
+        let token = parse_token_response(&parsed, Some("1//keep-me".to_owned())).unwrap();
+        assert_eq!(token.refresh.as_deref(), Some("1//keep-me"));
+        assert_eq!(token.account, None);
     }
 
     #[test]

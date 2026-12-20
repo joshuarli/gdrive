@@ -13,8 +13,9 @@ Usage:\n  gcsf login --client-json FILE [--profile NAME]\n  \
 gcsf auth status [--profile NAME]\n  \
 gcsf mb drive://alias [--dryrun]\n  \
 gcsf ls <drive://root/path>\n  gcsf stat <drive://root/path>\n  \
-gcsf cp <local> <drive://root/path> [--dryrun] [--overwrite]\n  \
-gcsf cp <drive://root/path> <local> [--dryrun] [--overwrite]\n\n\
+gcsf cp <local> <drive://root/path> [--dryrun] [--overwrite] [--recursive]\n  \
+gcsf cp <drive://root/path> <local> [--dryrun] [--overwrite] [--recursive]\n  \
+gcsf sync <local-dir> <drive://root/path> [--dryrun]\n\n\
 Global: --profile NAME, --output json|text, --json, --help, --version\n\
 Mounting is not supported. Interactive login is explicit; all other\n\
 commands are noninteractive.\n";
@@ -65,6 +66,7 @@ fn parse(
     mode: &mut Output,
     dry_run: &mut bool,
     overwrite: &mut bool,
+    recursive: &mut bool,
 ) -> Result<Entry, &'static str> {
     let mut words = Vec::new();
     let mut output_seen = None;
@@ -105,6 +107,7 @@ fn parse(
             }
             Long("dryrun") => *dry_run = true,
             Long("overwrite") => *overwrite = true,
+            Long("recursive") | Short('r') => *recursive = true,
             Long("client-json") => {
                 let value = parser.value().map_err(|_| "missing --client-json path")?;
                 if client_json.is_some() {
@@ -141,7 +144,7 @@ fn parse(
         .next()
         .ok_or("expected login, auth, mb, cp, ls or stat; see --help")?;
     if name == "login" {
-        if words.next().is_some() || *dry_run || *overwrite {
+        if words.next().is_some() || *dry_run || *overwrite || *recursive {
             return Err("login takes only --client-json and --profile");
         }
         return Ok(Entry::Login {
@@ -181,8 +184,11 @@ fn parse(
             dry_run: *dry_run,
         });
     }
-    if name != "cp" && (*dry_run || *overwrite) {
-        return Err("--dryrun and --overwrite are accepted only for cp");
+    if name != "cp" && name != "sync" && (*dry_run || *overwrite || *recursive) {
+        return Err("--dryrun, --overwrite and --recursive are accepted only for cp and sync");
+    }
+    if name == "sync" && (*overwrite || *recursive) {
+        return Err("--overwrite and --recursive are not accepted for sync");
     }
     let command = match name.as_str() {
         "ls" | "stat" => {
@@ -211,7 +217,21 @@ fn parse(
                 _ => return Err(error),
             }
         }
-        _ => return Err("unsupported command; expected login, auth, mb, cp, ls or stat"),
+        "sync" => {
+            if *overwrite || *recursive {
+                return Err("--overwrite and --recursive are not accepted for sync");
+            }
+            let error = "sync requires a local directory and a drive:// directory URI";
+            let source = operand(words.next().ok_or(error)?)?;
+            let target = operand(words.next().ok_or(error)?)?;
+            match (source, target) {
+                (Operand::Local(local), Operand::Remote(remote)) if remote.is_directory() => {
+                    Command::Sync(local, remote)
+                }
+                _ => return Err(error),
+            }
+        }
+        _ => return Err("unsupported command; expected login, auth, mb, cp, ls, stat or sync"),
     };
     if words.next().is_some() {
         return Err("unexpected extra operand");
@@ -219,11 +239,26 @@ fn parse(
     Ok(Entry::Operation(command, profile))
 }
 
+#[derive(Clone)]
 pub struct Request {
     pub command: Command,
     pub profile: Option<String>,
     pub dry_run: bool,
     pub overwrite: bool,
+    pub recursive: bool,
+}
+
+impl Request {
+    /// Leaf request for recursive walks: same flags, non-recursive.
+    pub fn leaf(&self) -> Self {
+        Self {
+            command: self.command.clone(),
+            profile: self.profile.clone(),
+            dry_run: self.dry_run,
+            overwrite: self.overwrite,
+            recursive: false,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -231,7 +266,12 @@ pub enum Success {
     List(Vec<File>),
     Stat(File),
     Copy(File),
-    Planned(File),
+    Planned {
+        file: File,
+        /// Intermediate folders that execution would create, in
+        /// parent-first order. Empty when the parent already exists.
+        create_folders: Vec<String>,
+    },
     MakeBucket(File),
     Authenticated {
         account: Option<String>,
@@ -343,11 +383,13 @@ pub fn run(
     let mut output = if terminal { Output::Text } else { Output::Json };
     let mut dry_run = false;
     let mut overwrite = false;
+    let mut recursive = false;
     let entry = parse(
         lexopt::Parser::from_args(args),
         &mut output,
         &mut dry_run,
         &mut overwrite,
+        &mut recursive,
     );
     let (operation, request, result) = match entry {
         Ok(Entry::Help) => {
@@ -375,6 +417,7 @@ pub fn run(
                     profile,
                     dry_run,
                     overwrite,
+                    recursive,
                 })
                 .map_err(failure);
             (Some(operation), summary, result)
@@ -427,7 +470,13 @@ pub fn run(
                         Success::Stat(file) | Success::Copy(file) => {
                             ("verified", file_receipt(file))
                         }
-                        Success::Planned(file) => ("planned", file_receipt(file)),
+                        Success::Planned {
+                            file,
+                            create_folders,
+                        } => (
+                            "planned",
+                            json!({ "file": file_receipt(file), "create_folders": create_folders }),
+                        ),
                         Success::MakeBucket(file) => ("created", file_receipt(file)),
                         Success::Authenticated { account, scope } => (
                             "authenticated",
@@ -457,10 +506,10 @@ pub fn run(
                 Output::Text => {
                     let files = match success {
                         Success::List(files) => files,
-                        Success::Stat(file)
-                        | Success::Copy(file)
-                        | Success::Planned(file)
-                        | Success::MakeBucket(file) => vec![file],
+                        Success::Stat(file) | Success::Copy(file) | Success::MakeBucket(file) => {
+                            vec![file]
+                        }
+                        Success::Planned { file, .. } => vec![file],
                         Success::Authenticated { .. } | Success::Status { .. } => Vec::new(),
                     };
                     for file in files {

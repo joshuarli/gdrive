@@ -19,7 +19,7 @@ use crate::http::{Http, TokenSource};
 use crate::publish;
 use crate::upload::disk::DiskCheckpoint;
 use crate::upload::google::Google;
-use crate::upload::{Intent, Verified, prepare, resume};
+use crate::upload::{Intent, Verified, prepare_with, resume};
 use crate::uri::DriveUri;
 use std::fs::File as StdFile;
 use std::io;
@@ -189,8 +189,21 @@ impl Backend for Live {
         match request.command {
             crate::Command::List(uri) => self.list(&uri),
             crate::Command::Stat(uri) => self.stat(&uri),
-            crate::Command::Download(ref uri, ref dest) => self.download(&request, uri, dest),
-            crate::Command::Upload(ref local, ref uri) => self.upload(&request, local, uri),
+            crate::Command::Download(ref uri, ref dest) => {
+                if request.recursive {
+                    self.download_recursive(&request, uri, dest)
+                } else {
+                    self.download(&request, uri, dest)
+                }
+            }
+            crate::Command::Upload(ref local, ref uri) => {
+                if request.recursive {
+                    self.upload_recursive(&request, local, uri)
+                } else {
+                    self.upload(&request, local, uri)
+                }
+            }
+            crate::Command::Sync(ref local, ref uri) => self.sync(&request, local, uri),
         }
     }
 
@@ -289,7 +302,10 @@ impl Backend for Live {
         match existing {
             Some(file) => {
                 if dry_run {
-                    return Ok(Success::Planned(file));
+                    return Ok(Success::Planned {
+                        file,
+                        create_folders: Vec::new(),
+                    });
                 }
                 config.roots.push(crate::config::RootBinding {
                     alias,
@@ -302,16 +318,19 @@ impl Backend for Live {
             }
             None => {
                 if dry_run {
-                    return Ok(Success::Planned(crate::drive::File {
-                        id: String::new(),
-                        name: alias.clone(),
-                        kind: Kind::Folder,
-                        bytes: None,
-                        sha256: None,
-                        md5: None,
-                        parents: Vec::new(),
-                        trashed: false,
-                    }));
+                    return Ok(Success::Planned {
+                        file: crate::drive::File {
+                            id: String::new(),
+                            name: alias.clone(),
+                            kind: Kind::Folder,
+                            bytes: None,
+                            sha256: None,
+                            md5: None,
+                            parents: Vec::new(),
+                            trashed: false,
+                        },
+                        create_folders: vec![alias.clone()],
+                    });
                 }
                 let mut google = self.google().map_err(|_| Failure::Local("backend"))?;
                 let id = google
@@ -350,6 +369,24 @@ fn open_url(url: &str) {
 }
 
 impl Live {
+    /// Nondeleting local-to-Drive sync: every local file ends present
+    /// with matching content. Leaves reuse the single-file upload
+    /// path with overwrite forced, so identical files no-op via
+    /// admission and changed files replace in place. Remote-only
+    /// entries are never touched or deleted.
+    fn sync(&self, request: &Request, local: &Path, uri: &DriveUri) -> Result<Success, Failure> {
+        let meta = std::fs::metadata(local).map_err(|_| Failure::Drive(DriveError::Io))?;
+        if !meta.is_dir() || !uri.is_directory() {
+            return Err(Failure::Drive(DriveError::Scope));
+        }
+        let sync_request = Request {
+            overwrite: true,
+            recursive: true,
+            ..request.clone()
+        };
+        self.upload_recursive(&sync_request, local, uri)
+    }
+
     fn list(&self, uri: &DriveUri) -> Result<Success, Failure> {
         let root = self.root(uri)?;
         self.drive()
@@ -381,7 +418,10 @@ impl Live {
             if file.kind != Kind::Binary || uri.is_directory() {
                 return Err(Failure::Drive(DriveError::Unsupported));
             }
-            return Ok(Success::Planned(file));
+            return Ok(Success::Planned {
+                file,
+                create_folders: Vec::new(),
+            });
         }
         let root = self.root(uri)?;
         let mut drive = self.drive().map_err(|_| Failure::Drive(DriveError::Io))?;
@@ -399,6 +439,189 @@ impl Live {
             }
         })?;
         drive.stat(&root, uri).map(Success::Copy).map_err(map_drive)
+    }
+
+    /// Recursive upload: a local directory's tree into a Drive folder
+    /// (the target is a directory operand). Each leaf reuses the
+    /// single-file `upload` path, so admission, checkpointing, and
+    /// digest verification are identical. Dry-run reports the plan
+    /// for the tree root and makes no mutation.
+    fn upload_recursive(
+        &self,
+        request: &Request,
+        local: &Path,
+        uri: &DriveUri,
+    ) -> Result<Success, Failure> {
+        let meta = std::fs::metadata(local).map_err(|_| Failure::Drive(DriveError::Io))?;
+        if !meta.is_dir() {
+            return Err(Failure::Drive(DriveError::Unsupported));
+        }
+        if !uri.is_directory() {
+            return Err(Failure::Drive(DriveError::Scope));
+        }
+        let root = self.root(uri)?;
+        if request.dry_run {
+            let planned = self.plan_parent(
+                &mut self.drive().map_err(|_| Failure::Drive(DriveError::Io))?,
+                &root,
+                uri,
+            )?;
+            return Ok(Success::Planned {
+                file: File {
+                    id: planned.parent.id.clone(),
+                    name: uri.file_name().unwrap_or("").to_owned(),
+                    kind: Kind::Folder,
+                    bytes: None,
+                    sha256: None,
+                    md5: None,
+                    parents: Vec::new(),
+                    trashed: false,
+                },
+                create_folders: planned.create_folders,
+            });
+        }
+        let mut last: Option<File> = None;
+        let mut stack: Vec<(PathBuf, DriveUri)> = vec![(local.to_path_buf(), uri.clone())];
+        while let Some((dir, remote)) = stack.pop() {
+            let mut entries: Vec<PathBuf> = std::fs::read_dir(&dir)
+                .map_err(|_| Failure::Drive(DriveError::Io))?
+                .filter_map(Result::ok)
+                .map(|e| e.path())
+                .collect();
+            entries.sort();
+            for entry in entries {
+                let name = entry
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .ok_or(Failure::Drive(DriveError::Scope))?;
+                let mut child_remote = remote.clone();
+                child_remote.push(name.to_owned());
+                let meta = std::fs::metadata(&entry).map_err(|_| Failure::Drive(DriveError::Io))?;
+                if meta.is_dir() {
+                    child_remote.mark_directory();
+                    stack.push((entry, child_remote));
+                } else if meta.is_file() {
+                    // File operands are exact, even when the parent
+                    // URI is a directory operand.
+                    child_remote = {
+                        let mut exact = child_remote;
+                        exact.mark_exact();
+                        exact
+                    };
+                    let leaf = self.upload(&request.leaf(), &entry, &child_remote)?;
+                    last = match leaf {
+                        Success::Copy(file) | Success::Planned { file, .. } => Some(file),
+                        _ => None,
+                    };
+                } else {
+                    return Err(Failure::Drive(DriveError::Unsupported));
+                }
+            }
+        }
+        let _ = root;
+        Ok(Success::Copy(last.unwrap_or(File {
+            id: String::new(),
+            name: uri.file_name().unwrap_or("").to_owned(),
+            kind: Kind::Folder,
+            bytes: None,
+            sha256: None,
+            md5: None,
+            parents: Vec::new(),
+            trashed: false,
+        })))
+    }
+
+    /// Recursive download: a Drive folder's tree into a local directory.
+    /// Leaves are verified by `download_by_id` and published atomically;
+    /// an existing destination is replaced only with `--overwrite`.
+    /// Dry-run lists the remote tree and writes nothing.
+    fn download_recursive(
+        &self,
+        request: &Request,
+        uri: &DriveUri,
+        dest: &Path,
+    ) -> Result<Success, Failure> {
+        let root = self.root(uri)?;
+        let mut drive = self.drive().map_err(|_| Failure::Drive(DriveError::Io))?;
+        let folder = drive.stat(&root, uri).map_err(map_drive)?;
+        if folder.kind != Kind::Folder {
+            return Err(Failure::Drive(DriveError::Unsupported));
+        }
+        if request.dry_run {
+            let mut plan = Vec::new();
+            self.plan_tree(&mut drive, &folder.id, &mut plan)?;
+            return Ok(Success::Planned {
+                file: folder,
+                create_folders: plan,
+            });
+        }
+        std::fs::create_dir_all(dest).map_err(|_| Failure::Drive(DriveError::Io))?;
+        self.download_tree(&mut drive, &folder.id, dest, request.overwrite)?;
+        Ok(Success::Copy(folder))
+    }
+
+    fn plan_tree(
+        &self,
+        drive: &mut Drive<Http>,
+        folder_id: &str,
+        plan: &mut Vec<String>,
+    ) -> Result<(), Failure> {
+        for child in drive.children_of(folder_id).map_err(map_drive)? {
+            match child.kind {
+                Kind::Folder => {
+                    plan.push(child.name);
+                    self.plan_tree(drive, &child.id, plan)?;
+                }
+                Kind::Binary => {}
+                Kind::Unsupported => return Err(Failure::Drive(DriveError::Unsupported)),
+            }
+        }
+        Ok(())
+    }
+
+    fn download_tree(
+        &self,
+        drive: &mut Drive<Http>,
+        folder_id: &str,
+        dir: &Path,
+        overwrite: bool,
+    ) -> Result<(), Failure> {
+        for child in drive.children_of(folder_id).map_err(map_drive)? {
+            match child.kind {
+                Kind::Folder => {
+                    let sub = dir.join(&child.name);
+                    std::fs::create_dir_all(&sub).map_err(|_| Failure::Drive(DriveError::Io))?;
+                    self.download_tree(drive, &child.id, &sub, overwrite)?;
+                }
+                Kind::Binary => {
+                    let target = dir.join(&child.name);
+                    let result = if overwrite {
+                        publish::publish_overwrite(&target, |stage| {
+                            drive
+                                .download_by_id(&child.id, stage)
+                                .map(|_| ())
+                                .map_err(|_| io::Error::other("download failed"))
+                        })
+                    } else {
+                        publish::publish(&target, |stage| {
+                            drive
+                                .download_by_id(&child.id, stage)
+                                .map(|_| ())
+                                .map_err(|_| io::Error::other("download failed"))
+                        })
+                    };
+                    result.map_err(|e| {
+                        if e.kind() == io::ErrorKind::AlreadyExists {
+                            Failure::Drive(DriveError::Scope)
+                        } else {
+                            Failure::Drive(DriveError::Io)
+                        }
+                    })?;
+                }
+                Kind::Unsupported => return Err(Failure::Drive(DriveError::Unsupported)),
+            }
+        }
+        Ok(())
     }
 
     fn upload(&self, request: &Request, local: &Path, uri: &DriveUri) -> Result<Success, Failure> {
@@ -425,15 +648,25 @@ impl Live {
         let mut drive = self.drive().map_err(|_| Failure::Drive(DriveError::Io))?;
         // Resolve the parent, creating missing intermediate folders
         // (unless dry-run, which must make no mutation).
-        let parent = if request.dry_run {
-            drive.stat(&root, &parent_uri).map_err(map_drive)?
+        let (parent, planned_folders) = if request.dry_run {
+            let planned = self.plan_parent(&mut drive, &root, &parent_uri)?;
+            (planned.parent, planned.create_folders)
         } else {
-            self.ensure_parent(&mut drive, &root, &parent_uri)?
+            (
+                self.ensure_parent(&mut drive, &root, &parent_uri)?,
+                Vec::new(),
+            )
         };
         if parent.kind != Kind::Folder {
             return Err(Failure::Drive(DriveError::Unsupported));
         }
-        let existing = drive.find_in(&parent.id, &name).map_err(map_drive)?;
+        // A synthetic dry-run parent (folders to be created) has no
+        // real ID yet; the destination cannot exist inside it.
+        let existing = if parent.id.is_empty() {
+            None
+        } else {
+            drive.find_in(&parent.id, &name).map_err(map_drive)?
+        };
         let destination = match &existing {
             Some(file) if file.kind == Kind::Folder => {
                 return Err(Failure::Drive(DriveError::Unsupported));
@@ -457,21 +690,24 @@ impl Live {
         )
         .map_err(map_admission)?;
         if request.dry_run {
-            return Ok(Success::Planned(File {
-                id: existing.map_or(parent.id.clone(), |f| f.id),
-                name,
-                kind: Kind::Binary,
-                bytes: Some(identity.bytes),
-                sha256: Some(identity.sha256),
-                md5: None,
-                parents: vec![parent.id.clone()],
-                trashed: false,
-            }));
+            return Ok(Success::Planned {
+                file: File {
+                    id: existing.map_or(parent.id.clone(), |f| f.id),
+                    name,
+                    kind: Kind::Binary,
+                    bytes: Some(identity.bytes),
+                    sha256: Some(identity.sha256),
+                    md5: None,
+                    parents: vec![parent.id.clone()],
+                    trashed: false,
+                },
+                create_folders: planned_folders,
+            });
         }
         let mut provider = self.google().map_err(|_| Failure::Drive(DriveError::Io))?;
         let state_dir = profile_dir(&self.home, &self.profile)
             .join("uploads")
-            .join(sanitize(&format!("{}-{}", parent.id, name)));
+            .join(checkpoint_name(&parent.id, &name));
         if let Some(dir) = state_dir.parent() {
             std::fs::create_dir_all(dir).map_err(|_| Failure::Drive(DriveError::Io))?;
         }
@@ -502,7 +738,7 @@ impl Live {
                     .map_err(map_upload)?,
                     None => {
                         let mut receipt =
-                            prepare(&mut provider, &mut store, intent.clone(), &mut source)
+                            prepare_with(&mut provider, &mut store, intent.clone(), identity)
                                 .map_err(map_upload)?;
                         resume(
                             &mut provider,
@@ -523,20 +759,17 @@ impl Live {
                 // (or a different source) is discarded.
                 let mut receipt = match store.load().map_err(|_| Failure::Drive(DriveError::Io))? {
                     Some(receipt)
-                        if receipt.id() == existing_id
-                            && crate::upload::identity(&mut source)
-                                .map(|i| i == receipt.object())
-                                .unwrap_or(false) =>
+                        if receipt.id() == existing_id && receipt.object() == identity =>
                     {
                         receipt
                     }
                     _ => {
                         store.reset().map_err(|_| Failure::Drive(DriveError::Io))?;
-                        crate::upload::prepare_update(
+                        crate::upload::prepare_update_with(
                             &mut store,
                             intent.clone(),
                             existing_id,
-                            &mut source,
+                            identity,
                         )
                         .map_err(map_upload)?
                     }
@@ -552,6 +785,63 @@ impl Live {
             }
         };
         Ok(Success::Copy(file_from(&verified)))
+    }
+
+    /// Read-only twin of `ensure_parent`: walk the same segments and
+    /// report which would be created, without any mutation. Once a
+    /// segment is missing, every deeper segment is planned too —
+    /// execution would create them top-down in the same order.
+    fn plan_parent(
+        &self,
+        drive: &mut Drive<Http>,
+        root: &Root,
+        parent_uri: &DriveUri,
+    ) -> Result<Plan, Failure> {
+        if parent_uri.path().is_empty() {
+            let parent = drive.stat(root, parent_uri).map_err(map_drive)?;
+            return Ok(Plan {
+                parent,
+                create_folders: Vec::new(),
+            });
+        }
+        let mut parent_id = root.id().to_owned();
+        let mut create_folders = Vec::new();
+        for segment in parent_uri.path() {
+            if !create_folders.is_empty() {
+                create_folders.push(segment.to_owned());
+                continue;
+            }
+            match drive.find_in(&parent_id, segment).map_err(map_drive)? {
+                Some(file) if file.kind == Kind::Folder => parent_id = file.id,
+                Some(_) => return Err(Failure::Drive(DriveError::Unsupported)),
+                None => create_folders.push(segment.to_owned()),
+            }
+        }
+        let parent = if create_folders.is_empty() {
+            drive.stat_by_id(&parent_id).map_err(map_drive)?
+        } else {
+            // The final folder would be created; report the planned
+            // leaf as a synthetic folder record so admission still
+            // runs against a stable parent reference.
+            File {
+                id: String::new(),
+                name: parent_uri
+                    .path()
+                    .last()
+                    .map(|s| s.to_owned())
+                    .unwrap_or_default(),
+                kind: Kind::Folder,
+                bytes: None,
+                sha256: None,
+                md5: None,
+                parents: vec![parent_id],
+                trashed: false,
+            }
+        };
+        Ok(Plan {
+            parent,
+            create_folders,
+        })
     }
 
     /// Resolve `parent_uri` to a folder, creating each missing
@@ -584,6 +874,11 @@ impl Live {
     }
 }
 
+struct Plan {
+    parent: File,
+    create_folders: Vec<String>,
+}
+
 fn file_from(verified: &Verified) -> File {
     File {
         id: verified.id.clone(),
@@ -597,16 +892,18 @@ fn file_from(verified: &Verified) -> File {
     }
 }
 
-fn sanitize(text: &str) -> String {
-    text.chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') {
-                c
-            } else {
-                '-'
-            }
-        })
-        .collect()
+/// Collision-resistant checkpoint directory name: a short hash of the
+/// full destination identity, so names that sanitize to the same text
+/// (`a/b` vs `a-b`, unicode look-alikes) never share a receipt.
+fn checkpoint_name(parent_id: &str, name: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    hash.update(parent_id.as_bytes());
+    hash.update([0u8]);
+    hash.update(name.as_bytes());
+    let digest = hash.finalize();
+    let hex: String = digest.iter().take(8).map(|b| format!("{b:02x}")).collect();
+    format!("{hex}-{name}")
 }
 
 fn map_upload(error: crate::upload::Error) -> Failure {
@@ -691,13 +988,18 @@ pub fn login(
 ) -> Result<Token, AuthError> {
     let text = std::fs::read_to_string(client_json).map_err(|_| AuthError::Usage)?;
     let creds = crate::auth::ClientCreds::from_client_json(&text)?;
-    let token = run_flow(home, profile, &creds, opener, base_override)?;
+    // Persist the client BEFORE the interactive flow, so a crash
+    // between consent and token save never leaves a token without a
+    // saved client (or vice versa). The token is replaced only after
+    // a successful exchange.
     let mut config = crate::config::load_config(home, profile)
         .map_err(|_| AuthError::Io(io::ErrorKind::Other))?;
-    config.client = Some(creds);
-    crate::config::save_config(home, profile, &config)
-        .map_err(|_| AuthError::Io(io::ErrorKind::Other))?;
-    Ok(token)
+    if config.client.as_ref() != Some(&creds) {
+        config.client = Some(creds.clone());
+        crate::config::save_config(home, profile, &config)
+            .map_err(|_| AuthError::Io(io::ErrorKind::Other))?;
+    }
+    run_flow(home, profile, &creds, opener, base_override)
 }
 
 /// Re-consent with a previously persisted client (bare `gcsf login`).

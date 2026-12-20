@@ -120,10 +120,22 @@ pub fn prepare(
     intent: Intent,
     source: &mut (impl Read + Seek),
 ) -> Result<Receipt, Error> {
+    let object = identity(source)?;
+    prepare_with(provider, store, intent, object)
+}
+
+/// Reserve an ID using a precomputed source identity. Callers that
+/// already hashed the source for admission (the backend does) pass
+/// the digest through instead of re-hashing the whole file.
+pub fn prepare_with(
+    provider: &mut impl Provider,
+    store: &mut impl Checkpoint,
+    intent: Intent,
+    object: Identity,
+) -> Result<Receipt, Error> {
     if !valid_intent(&intent) {
         return Err(Error::InvalidIntent);
     }
-    let object = identity(source)?;
     let id = provider.generate_id(&intent)?;
     if !valid_id(&id) {
         return Err(Error::InvalidReply);
@@ -148,10 +160,20 @@ pub fn prepare_update(
     id: String,
     source: &mut (impl Read + Seek),
 ) -> Result<Receipt, Error> {
+    let object = identity(source)?;
+    prepare_update_with(store, intent, id, object)
+}
+
+/// Record a stable-ID replacement receipt from a precomputed identity.
+pub fn prepare_update_with(
+    store: &mut impl Checkpoint,
+    intent: Intent,
+    id: String,
+    object: Identity,
+) -> Result<Receipt, Error> {
     if !valid_intent(&intent) || !valid_id(&id) {
         return Err(Error::InvalidIntent);
     }
-    let object = identity(source)?;
     let receipt = Receipt {
         intent,
         id,
@@ -164,10 +186,10 @@ pub fn prepare_update(
     Ok(receipt)
 }
 
-/// Resume a stable-ID replacement: identical to `resume`, except the
-/// session is opened with `begin_update` against the existing ID.
-/// After the final chunk, `reconcile` verifies the object's new
-/// identity; a pre-existing checkpoint with the same intent resumes.
+/// Resume a stable-ID replacement: same engine as `resume`, except the
+/// session is opened with `begin_update` against the existing ID and
+/// pre-send reconciliation is skipped (the old content exists under
+/// this ID and differs by definition).
 pub fn resume_update(
     provider: &mut impl Provider,
     store: &mut impl Checkpoint,
@@ -175,82 +197,7 @@ pub fn resume_update(
     expected: &Intent,
     source: &mut (impl Read + Seek),
 ) -> Result<Verified, Error> {
-    if &receipt.intent != expected {
-        return Err(Error::InvalidIntent);
-    }
-    if identity(source)? != receipt.object {
-        return Err(Error::ChangedSource);
-    }
-    if receipt.complete {
-        return Err(Error::Unverified);
-    }
-    // No pre-send reconcile: the old content exists under this ID and
-    // differs by definition. Reconcile only after media is sent.
-    if let Some(session) = receipt.session.as_deref() {
-        match provider.probe(session, receipt.object.bytes)? {
-            Ack::Complete => return reconcile(provider, store, receipt)?.ok_or(Error::Unverified),
-            Ack::Pending(position) => {
-                if position < receipt.committed || position > receipt.object.bytes {
-                    return Err(Error::InvalidReply);
-                }
-                advance(store, receipt, position)?;
-            }
-            Ack::Expired => {
-                // Drop the stale session and re-begin as an update.
-                // Never reconcile here: the pre-existing object
-                // differs from the receipt by definition.
-                let mut next = receipt.clone();
-                next.session = None;
-                next.committed = 0;
-                save(store, receipt, next)?;
-            }
-        }
-    }
-    if receipt.session.is_none() {
-        let mut next = receipt.clone();
-        let session = provider.begin_update(&receipt.intent, &receipt.id, receipt.object)?;
-        if session.is_empty() {
-            return Err(Error::InvalidReply);
-        }
-        next.session = Some(session);
-
-        save(store, receipt, next)?;
-    }
-    if receipt.object.bytes == 0 {
-        let session = receipt.session.as_deref().ok_or(Error::InvalidReply)?;
-        match provider.probe(session, 0)? {
-            Ack::Complete => return reconcile(provider, store, receipt)?.ok_or(Error::Unverified),
-            Ack::Pending(_) | Ack::Expired => return Err(Error::Retryable),
-        }
-    }
-    let mut buffer = vec![0; CHUNK];
-    while receipt.committed < receipt.object.bytes {
-        let start = receipt.committed;
-        let count = (receipt.object.bytes - start).min(CHUNK as u64) as usize;
-        source.seek(SeekFrom::Start(start)).map_err(|_| Error::Io)?;
-        source.read_exact(&mut buffer[..count]).map_err(|e| {
-            if e.kind() == io::ErrorKind::UnexpectedEof {
-                Error::ChangedSource
-            } else {
-                Error::Io
-            }
-        })?;
-        let session = receipt.session.as_deref().ok_or(Error::InvalidReply)?;
-        match provider.send(session, start, receipt.object.bytes, &buffer[..count])? {
-            Ack::Pending(end) => {
-                if end < start || end > start + count as u64 {
-                    return Err(Error::InvalidReply);
-                }
-                if end == start {
-                    return Err(Error::Retryable);
-                }
-                advance(store, receipt, end)?;
-            }
-            Ack::Complete => return reconcile(provider, store, receipt)?.ok_or(Error::Unverified),
-            Ack::Expired => return Err(Error::Retryable),
-        }
-    }
-    Err(Error::Unverified)
+    drive(provider, store, receipt, expected, source, Mode::Update)
 }
 
 /// Continue from the actual provider's offset. A success requires the remote
@@ -262,19 +209,42 @@ pub fn resume(
     expected: &Intent,
     source: &mut (impl Read + Seek),
 ) -> Result<Verified, Error> {
+    drive(provider, store, receipt, expected, source, Mode::Create)
+}
+
+/// Whether the receipt represents a fresh create or a stable-ID
+/// replacement. This is the only difference between the two paths:
+/// create reconciles before sending (a completed upload may already
+/// exist after a lost ack); update never reconciles until media has
+/// been sent (the pre-existing object differs by definition).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Create,
+    Update,
+}
+
+fn drive(
+    provider: &mut impl Provider,
+    store: &mut impl Checkpoint,
+    receipt: &mut Receipt,
+    expected: &Intent,
+    source: &mut (impl Read + Seek),
+    mode: Mode,
+) -> Result<Verified, Error> {
     if &receipt.intent != expected {
         return Err(Error::InvalidIntent);
     }
     if identity(source)? != receipt.object {
         return Err(Error::ChangedSource);
     }
-    if let Some(result) = reconcile(provider, store, receipt)? {
+    if mode == Mode::Create
+        && let Some(result) = reconcile(provider, store, receipt)?
+    {
         return Ok(result);
     }
     if receipt.complete {
         return Err(Error::Unverified);
     }
-
     if let Some(session) = receipt.session.as_deref() {
         match provider.probe(session, receipt.object.bytes)? {
             Ack::Complete => return reconcile(provider, store, receipt)?.ok_or(Error::Unverified),
@@ -285,7 +255,9 @@ pub fn resume(
                 advance(store, receipt, position)?;
             }
             Ack::Expired => {
-                if let Some(result) = reconcile(provider, store, receipt)? {
+                if mode == Mode::Create
+                    && let Some(result) = reconcile(provider, store, receipt)?
+                {
                     return Ok(result);
                 }
                 let mut next = receipt.clone();
@@ -295,10 +267,12 @@ pub fn resume(
             }
         }
     }
-
     if receipt.session.is_none() {
         let mut next = receipt.clone();
-        let session = provider.begin(&receipt.intent, &receipt.id, receipt.object)?;
+        let session = match mode {
+            Mode::Create => provider.begin(&receipt.intent, &receipt.id, receipt.object)?,
+            Mode::Update => provider.begin_update(&receipt.intent, &receipt.id, receipt.object)?,
+        };
         if session.is_empty() {
             return Err(Error::InvalidReply);
         }
@@ -313,7 +287,6 @@ pub fn resume(
             Ack::Pending(_) | Ack::Expired => return Err(Error::Retryable),
         }
     }
-
     let mut buffer = vec![0; CHUNK];
     while receipt.committed < receipt.object.bytes {
         let start = receipt.committed;
