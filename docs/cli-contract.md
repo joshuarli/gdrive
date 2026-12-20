@@ -80,3 +80,13 @@ existing target. The release binary has no test-provider switch and continues
 to fail closed until a production backend is wired. Empty upload,
 OAuth, real HTTP transport, production filesystem publication, overwrite and
 batch sync are not implemented or qualified.
+
+The Drive write codec follows the official
+[resumable upload guide](https://developers.google.com/workspace/drive/api/guides/manage-uploads)
+and [ID allocation contract](https://developers.google.com/workspace/drive/api/reference/rest/v3/files/generateIds).
+A scripted raw exchange independently verifies POST initiation, exact bytes in
+the Content-Range, 308 inclusive range recovery, and one exact-ID metadata
+lookup after a lost acknowledgment. Only the documented creation-session
+origin and path are admitted. Other session URI shapes are deliberately
+unqualified; the client refuses them before sending bytes. The actual HTTP
+transport is not compiled or selected here.

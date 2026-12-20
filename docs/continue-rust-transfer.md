@@ -46,11 +46,13 @@ environment if it is the only surviving recovery reader.
    and staged download bytes. It is not connected to the CLI's live commands.
    Support SHA-256 from Drive metadata, and determine the compatibility path
    if a real binary archive only reports MD5; never skip or verify on size alone.
-2. Connect the fixture-tested resumable write core to the live transport's
-   Drive request/response codec. The current adapter consumes typed ACKs,
-   so first implement and test 308/range parsing, strict validated origin,
-   auth error/quota mapping, separate verified exact-ID lookup and bounded
-   request streams with a loopback fake. Use the existing private disk store;
+2. Connect the fixture-tested write codec to h12tiny behind `upload::google::Wire`.
+   The scripted exchange already tests pre-generated IDs, initiation and
+   chunk requests, strict Google resumable-session Location validation,
+   308/Range offsets, known 403 quota reasons, and verified exact-ID lookup.
+   Qualify the actual transport adapter separately with a loopback fake:
+   proper query escaping, bounded headers and response reads, deadlines,
+   no following redirects, and no replay by the HTTP layer. Use the existing private disk store;
    independently exercise recovery on the actual target filesystem. Never
    log session locators or accept an unverified destination. The current
    test-only CLI backend proves argument-to-receipt and no-clobber output;

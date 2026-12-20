@@ -5,7 +5,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::io::{self, Read, Write};
 
-const FILE_FIELDS: &str = "id,name,mimeType,parents,trashed,size,sha256Checksum";
+pub(crate) const FILE_FIELDS: &str = "id,name,mimeType,parents,trashed,size,sha256Checksum";
 const FOLDER: &str = "application/vnd.google-apps.folder";
 const MAX_METADATA: usize = 2 * 1024 * 1024;
 const MAX_LIST: usize = 100_000;
@@ -58,8 +58,8 @@ pub struct File {
     pub kind: Kind,
     pub bytes: Option<u64>,
     pub sha256: Option<[u8; 32]>,
-    parents: Vec<String>,
-    trashed: bool,
+    pub(crate) parents: Vec<String>,
+    pub(crate) trashed: bool,
 }
 
 pub struct Root {
@@ -278,7 +278,7 @@ fn valid_id(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
 }
 
-fn decode_file(row: &Value) -> Result<File, Error> {
+pub(crate) fn decode_file(row: &Value) -> Result<File, Error> {
     let str_field = |key| row.get(key).and_then(Value::as_str).ok_or(Error::Malformed);
     let id = str_field("id")?;
     if !valid_id(id) {

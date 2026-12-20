@@ -6,6 +6,7 @@ use std::io::{self, Read, Seek, SeekFrom};
 
 #[cfg(unix)]
 pub mod disk;
+pub mod google;
 
 pub const CHUNK: usize = 256 * 1024;
 
@@ -50,6 +51,7 @@ impl Receipt {
 pub enum Error {
     EmptyUnsupported,
     InvalidIntent,
+    AuthorizationRequired,
     ChangedSource,
     Conflict,
     InvalidReply,
