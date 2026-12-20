@@ -250,17 +250,37 @@ mod tests {
         }
     }
 
+    // Child-process opener for the lock tests: flock excludes other
+    // processes, but two opens from the same process do not conflict on
+    // Linux, so same-process second opens cannot prove exclusion.
+    fn child_opens(path: &Path) -> bool {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "upload::disk::tests::lock_child_opener", "--test-threads=1"])
+            .env("GCSF_LOCK_CHILD_PATH", path)
+            .status()
+            .unwrap();
+        status.success()
+    }
+
+    #[test]
+    fn lock_child_opener() {
+        // Runs as a child process only; the parent test sets the path.
+        let Ok(path) = std::env::var("GCSF_LOCK_CHILD_PATH") else {
+            return;
+        };
+        assert!(DiskCheckpoint::open(Path::new(&path)).is_ok());
+    }
+
     #[test]
     fn concurrent_open_excludes_second_writer() {
         let dir = tempfile::tempdir().unwrap();
         let first = DiskCheckpoint::open(&dir.path().join("up")).unwrap();
-        // A second opener on the same receipt directory must fail
-        // fast (flock is nonblocking-exclusive), not corrupt state.
-        let second = DiskCheckpoint::open(&dir.path().join("up"));
-        assert!(second.is_err());
+        // A second opener from another process must fail fast
+        // (flock is nonblocking-exclusive), not corrupt state.
+        assert!(!child_opens(&dir.path().join("up")));
         drop(first);
         // After the first closes, a new opener succeeds.
-        assert!(DiskCheckpoint::open(&dir.path().join("up")).is_ok());
+        assert!(child_opens(&dir.path().join("up")));
     }
 
     #[test]
@@ -291,16 +311,14 @@ mod tests {
 
     #[test]
     fn concurrent_saves_from_two_openers_are_serialized_by_lock() {
-        // Hold the first opener across a second open attempt. The
-        // second must fail while the first holds the flock; releasing
-        // the first must let a fresh open succeed. A thread that
-        // drops its opener before the other attempts would see the
-        // lock free, so the first handle stays alive here.
+        // Hold the first opener across a second open attempt from
+        // another process. The second must fail while the first holds
+        // the flock; releasing the first must let a fresh open succeed.
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("up");
         let first = DiskCheckpoint::open(&path).unwrap();
-        assert!(DiskCheckpoint::open(&path).is_err());
+        assert!(!child_opens(&path));
         drop(first);
-        assert!(DiskCheckpoint::open(&path).is_ok());
+        assert!(child_opens(&path));
     }
 }
