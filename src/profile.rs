@@ -3,7 +3,6 @@
 //! can pair one account's credentials with another's roots.
 
 use crate::auth::{ClientCreds, Token};
-use crate::migrate;
 use crate::private::{PrivateDir, invalid};
 use crate::uri::valid_alias;
 use serde_json::{Value, json};
@@ -41,7 +40,6 @@ impl Profile {
 pub struct Paths {
     config: PathBuf,
     state: PathBuf,
-    legacy: PathBuf,
 }
 
 impl Paths {
@@ -68,7 +66,6 @@ impl Paths {
         Self {
             config: base(config, ".config"),
             state: base(state, ".local/state"),
-            legacy: home.join(".gcsf/profiles"),
         }
     }
 }
@@ -78,7 +75,6 @@ pub struct Store {
     name: String,
     dir: PathBuf,
     uploads: PathBuf,
-    legacy: PathBuf,
 }
 
 impl Store {
@@ -87,7 +83,6 @@ impl Store {
             name: name.to_owned(),
             dir: paths.config.join(name),
             uploads: paths.state.join(name).join("uploads"),
-            legacy: paths.legacy.join(name),
         }
     }
 
@@ -111,18 +106,14 @@ impl Store {
         self.uploads.join(hex)
     }
 
-    /// The profile, or `None` when it has never signed in. Creates nothing
-    /// unless a pre-rename profile is waiting to be imported.
+    /// The profile, or `None` when it has never signed in. Creates nothing.
     pub fn load(&self) -> io::Result<Option<Profile>> {
         if let Some(dir) = PrivateDir::open(&self.dir)?
             && let Some(profile) = read(&dir)?
         {
             return Ok(Some(profile));
         }
-        if !migrate::pending(&self.legacy)? {
-            return Ok(None);
-        }
-        self.prepare()
+        Ok(None)
     }
 
     /// Create the profile directory, check that it is private and lockable,
@@ -152,14 +143,7 @@ impl Store {
         if let Some(profile) = read(dir)? {
             return Ok(Some(profile));
         }
-        let Some(profile) = migrate::import(&self.legacy, self)? else {
-            return Ok(None);
-        };
-        write(dir, &profile)?;
-        if read(dir)?.as_ref() != Some(&profile) {
-            return Err(invalid("imported profile did not survive a read back"));
-        }
-        Ok(Some(profile))
+        Ok(None)
     }
 }
 

@@ -6,7 +6,6 @@ pub mod cli;
 pub mod copy;
 pub mod drive;
 pub mod http;
-mod migrate;
 mod private;
 pub mod profile;
 pub mod publish;

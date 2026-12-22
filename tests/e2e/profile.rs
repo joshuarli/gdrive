@@ -1,15 +1,12 @@
-//! Sign-in, token refresh and the import of pre-rename profiles.
+//! Sign-in and token refresh.
 
 use gdrive::backend::Live;
 use gdrive::cli::Failure;
 use gdrive::profile::Profile;
-use gdrive::upload::CHUNK;
-use serde_json::{Value, json};
 use std::io::{Read, Write};
 use std::net::TcpStream;
-use std::path::Path;
 use std::process::Stdio;
-use crate::support::{ACCOUNT, Host, client, field, files, form, parsed, profile};
+use crate::support::{ACCOUNT, Host, field, form, parsed, profile};
 
 const CLIENT_JSON: &str =
     r#"{"installed":{"client_id":"loopback","client_secret":"client-secret"}}"#;
@@ -148,120 +145,3 @@ fn a_revoked_grant_asks_for_a_new_sign_in() {
     assert_eq!(host.store("default").load().unwrap().unwrap(), expired);
 }
 
-fn private(path: &Path, bytes: &[u8]) {
-    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(path.parent().unwrap())
-        .unwrap();
-    std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(path)
-        .unwrap()
-        .write_all(bytes)
-        .unwrap();
-}
-
-fn legacy_config() -> Value {
-    json!({
-        "schema_version": 1,
-        "client": {
-            "client_id": client().client_id, "client_secret": client().client_secret,
-            "project_id": null,
-        },
-        "roots": [{ "alias": "archives", "folder_id": "root-id", "name": "archives" }],
-    })
-}
-
-fn legacy_token() -> Value {
-    json!({
-        "schema_version": 1, "access": "access-0", "refresh": "refresh-secret",
-        "expires_at": u32::MAX, "scope": gdrive::auth::SCOPE, "account": ACCOUNT,
-    })
-}
-
-fn write_legacy(host: &Host, config: &[u8], token: &[u8]) {
-    let dir = host.path(".gcsf/profiles/default");
-    private(&dir.join("config.json"), config);
-    private(&dir.join("token.json"), token);
-}
-
-#[test]
-fn a_pre_rename_profile_is_imported_once_and_left_untouched() {
-    let host = Host::new();
-    host.write("large", &vec![5; 2 * CHUNK]);
-    host.state().chunk_budget = Some(1);
-    host.run(&["cp", "large", "drive://archives/"], 7);
-    let (path, receipt) = files(&host.uploads("default"))
-        .into_iter()
-        .find(|(path, _)| path.ends_with("upload-receipt.json"))
-        .unwrap();
-    std::fs::remove_dir_all(host.path(".config")).unwrap();
-    std::fs::remove_dir_all(host.path(".local")).unwrap();
-
-    write_legacy(
-        &host,
-        legacy_config().to_string().as_bytes(),
-        legacy_token().to_string().as_bytes(),
-    );
-    let legacy = host.path(".gcsf/profiles/default");
-    let lock = Path::new(&path).with_file_name(".upload-receipt.lock");
-    private(&legacy.join("uploads").join(path), &receipt);
-    let before = files(&legacy);
-
-    let running = legacy.join("uploads").join(lock);
-    private(&running, b"");
-    let held = std::fs::File::open(&running).unwrap();
-    held.lock().unwrap();
-    host.run(&["auth", "status"], 9);
-    drop(held);
-    std::fs::remove_file(running).unwrap();
-
-    let status = host.run(&["auth", "status"], 0);
-    assert_eq!(status["result"]["account"], ACCOUNT);
-    assert_eq!(status["result"]["roots"], json!(["archives"]));
-    assert_eq!(host.store("default").load().unwrap().unwrap(), profile());
-    assert_eq!(files(&legacy), before);
-
-    host.state().chunk_budget = None;
-    host.run(&["cp", "large", "drive://archives/"], 0);
-    assert_eq!(host.state().chunks, [0, CHUNK]);
-
-    host.run(&["mb", "drive://media"], 0);
-    host.run(&["auth", "status"], 0);
-    assert_eq!(host.store("default").load().unwrap().unwrap().roots.len(), 2);
-    std::fs::remove_dir_all(host.path(".gcsf")).unwrap();
-    host.run(&["auth", "status"], 0);
-}
-
-#[test]
-fn an_import_never_replaces_a_profile_or_accepts_a_damaged_one() {
-    let host = Host::new();
-    write_legacy(&host, b"{ damaged", legacy_token().to_string().as_bytes());
-    host.run(&["auth", "status"], 0);
-
-    std::fs::remove_dir_all(host.path(".config")).unwrap();
-    let failed = host.run(&["auth", "status"], 9);
-    assert_eq!(failed["error"]["category"], "local");
-    assert!(!files(&host.path(".config")).iter().any(|f| f.0.ends_with("profile.json")));
-
-    std::fs::remove_dir_all(host.path(".gcsf")).unwrap();
-    let mut anonymous = legacy_token();
-    anonymous["account"] = Value::Null;
-    write_legacy(
-        &host,
-        legacy_config().to_string().as_bytes(),
-        anonymous.to_string().as_bytes(),
-    );
-    host.run(&["auth", "status"], 9);
-
-    std::fs::remove_dir_all(host.path(".gcsf")).unwrap();
-    private(
-        &host.path(".gcsf/profiles/default/config.json"),
-        legacy_config().to_string().as_bytes(),
-    );
-    host.run(&["auth", "status"], 4);
-}
