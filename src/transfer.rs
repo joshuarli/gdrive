@@ -232,11 +232,26 @@ impl Connection {
                 }
                 None if dry_run => missing.push(uri::encode_path(&uri.path()[..=depth])),
                 None => {
-                    let id = self
-                        .google
-                        .create_folder(name, &folder.id)
-                        .map_err(upload_failure)?;
-                    folder = self.drive.stat_by_id(&id).map_err(Failure::Drive)?;
+                    let _lock = self
+                        .store
+                        .folder_lock(&folder.id, name)
+                        .map_err(folder_lock_failure)?;
+                    // Another process may have created it while this one waited.
+                    match self.drive.find_in(&folder.id, name).map_err(Failure::Drive)? {
+                        Some(child) if child.kind == Kind::Folder => folder = child,
+                        Some(_) => {
+                            return Err(Failure::Conflict(
+                                "a file is in the way of a destination folder",
+                            ));
+                        }
+                        None => {
+                            let id = self
+                                .google
+                                .create_folder(name, &folder.id)
+                                .map_err(upload_failure)?;
+                            folder = self.drive.stat_by_id(&id).map_err(Failure::Drive)?;
+                        }
+                    }
                 }
             }
         }
@@ -601,6 +616,10 @@ fn open_checkpoint(path: &Path) -> Result<DiskCheckpoint, Failure> {
             checkpoint_failure(error)
         }
     })
+}
+
+fn folder_lock_failure(_: io::Error) -> Failure {
+    Failure::Local("cannot lock folder creation in the local state directory")
 }
 
 fn checkpoint_failure(_: io::Error) -> Failure {

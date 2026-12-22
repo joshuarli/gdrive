@@ -468,3 +468,36 @@ fn rb_trashes_a_root_and_forgets_its_alias() {
     assert_eq!(host.state().writes(), writes);
     assert_eq!(roots(), json!([]));
 }
+
+#[test]
+fn two_processes_create_one_missing_folder() {
+    let host = Host::new();
+    host.write("one.txt", b"one");
+    host.write("two.txt", b"two");
+    let mut children = Vec::new();
+    for name in ["one.txt", "two.txt"] {
+        let args = ["cp", name, "drive://archives/shared/"];
+        let child = host
+            .command(&args)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        children.push((child, args));
+    }
+    for (child, args) in children {
+        parsed(&child.wait_with_output().unwrap(), &args, 0);
+    }
+    let folders = {
+        let state = host.state();
+        state
+            .objects
+            .iter()
+            .filter(|object| object.name == "shared" && object.mime == FOLDER)
+            .map(|object| object.id.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(folders.len(), 1);
+    let listed = host.run(&["ls", "drive://archives/shared/"], 0);
+    assert_eq!(listed["result"].as_array().unwrap().len(), 2);
+}
