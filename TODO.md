@@ -1,24 +1,6 @@
 Prefix: GDRV
 Next: 5
 
-### GDRV-2 · P3 · Remove the pre-rename profile import
-
-- **Area:** Profiles
-- **Where:** src/migrate.rs; src/profile.rs; tests/e2e/profile.rs; docs/design.md
-- **Problem:** The import of `~/.gcsf` is a one-time path that stays in the product.
-- **Recommendation:** Delete it, and the old directories, once no host has a `~/.gcsf` profile that was not imported.
-- **Fix with:** delete
-- **Effort:** S
-
-### GDRV-3 · P3 · Create one folder when two uploads need the same missing one
-
-- **Area:** Transfers
-- **Where:** src/transfer.rs, `parent()`
-- **Problem:** Missing Drive folders are created before any lock is taken. Two processes uploading into the same missing folder can each create it. Later commands then fail with `conflict` until a person trashes one.
-- **Recommendation:** Hold a local lock for the profile, parent and folder name across the lookup and the creation. Cover it in `tests/e2e` with two processes.
-- **Fix with:** none
-- **Effort:** S
-
 ### GDRV-4 · P4 · Clear the remaining fleet lint findings
 
 - **Area:** CI

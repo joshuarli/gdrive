@@ -562,8 +562,8 @@ fn profile_failure(error: io::Error) -> Failure {
         io::ErrorKind::PermissionDenied => {
             "profile files must be owned by you with modes 0700 and 0600"
         }
-        io::ErrorKind::InvalidData => "the profile, or the ~/.gcsf profile it imports, is malformed",
-        io::ErrorKind::WouldBlock => "a gcsf upload is still running; import after it finishes",
+        io::ErrorKind::InvalidData => "the profile is malformed",
+        io::ErrorKind::WouldBlock => "an upload is still running; retry after it finishes",
         _ => "cannot read or write the profile",
     })
 }

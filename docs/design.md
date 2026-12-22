@@ -30,10 +30,6 @@ Both trees are created with modes 0700 and 0600, plus any setgid bit a directory
 refuses to read them if another user could have written them. The file modes are the only
 protection, which is what lets unattended Linux hosts work without a keyring.
 
-The first command that finds no profile imports one from `~/.gcsf/profiles/NAME`, the layout
-used before the project was renamed, including unfinished uploads. It validates and reads back
-the copy and leaves the original alone.
-
 ## Uploads
 
 Drive allows several files with one name, so a blind retry can create duplicates. gdrive reserves

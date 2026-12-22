@@ -3,8 +3,7 @@
 //! can pair one account's credentials with another's roots.
 
 use crate::auth::{ClientCreds, Token};
-use crate::migrate;
-use crate::private::{PrivateDir, invalid};
+use crate::private::{Lock, PrivateDir, invalid};
 use crate::uri::valid_alias;
 use serde_json::{Value, json};
 use std::io;
@@ -41,7 +40,6 @@ impl Profile {
 pub struct Paths {
     config: PathBuf,
     state: PathBuf,
-    legacy: PathBuf,
 }
 
 impl Paths {
@@ -68,7 +66,6 @@ impl Paths {
         Self {
             config: base(config, ".config"),
             state: base(state, ".local/state"),
-            legacy: home.join(".gcsf/profiles"),
         }
     }
 }
@@ -78,7 +75,6 @@ pub struct Store {
     name: String,
     dir: PathBuf,
     uploads: PathBuf,
-    legacy: PathBuf,
 }
 
 impl Store {
@@ -87,7 +83,6 @@ impl Store {
             name: name.to_owned(),
             dir: paths.config.join(name),
             uploads: paths.state.join(name).join("uploads"),
-            legacy: paths.legacy.join(name),
         }
     }
 
@@ -97,32 +92,38 @@ impl Store {
 
     /// Checkpoint directory for one upload destination.
     pub fn checkpoint(&self, parent_id: &str, name: &str) -> PathBuf {
-        use sha2::{Digest, Sha256};
-        let mut hash = Sha256::new();
-        hash.update(parent_id.as_bytes());
-        hash.update([0]);
-        hash.update(name.as_bytes());
-        let hex: String = hash
-            .finalize()
-            .iter()
-            .take(16)
-            .map(|b| format!("{b:02x}"))
-            .collect();
-        self.uploads.join(hex)
+        self.uploads.join(destination_key(parent_id, name))
     }
 
-    /// The profile, or `None` when it has never signed in. Creates nothing
-    /// unless a pre-rename profile is waiting to be imported.
+    /// Lock creation of one named folder under one parent, across the
+    /// lookup and the creation, so concurrent processes cannot each
+    /// create it. Released when the returned lock is dropped.
+    pub fn folder_lock(&self, parent_id: &str, name: &str) -> io::Result<Lock> {
+        self.folder_lock_with(parent_id, name, true)
+    }
+
+    pub fn try_folder_lock(&self, parent_id: &str, name: &str) -> io::Result<Lock> {
+        self.folder_lock_with(parent_id, name, false)
+    }
+
+    fn folder_lock_with(&self, parent_id: &str, name: &str, blocking: bool) -> io::Result<Lock> {
+        let dir = PrivateDir::create(&self.dir)?;
+        let lock = format!(".folder-{}.lock", destination_key(parent_id, name));
+        if blocking {
+            dir.lock(&lock)
+        } else {
+            dir.try_lock(&lock)
+        }
+    }
+
+    /// The profile, or `None` when it has never signed in. Creates nothing.
     pub fn load(&self) -> io::Result<Option<Profile>> {
         if let Some(dir) = PrivateDir::open(&self.dir)?
             && let Some(profile) = read(&dir)?
         {
             return Ok(Some(profile));
         }
-        if !migrate::pending(&self.legacy)? {
-            return Ok(None);
-        }
-        self.prepare()
+        Ok(None)
     }
 
     /// Create the profile directory, check that it is private and lockable,
@@ -152,14 +153,7 @@ impl Store {
         if let Some(profile) = read(dir)? {
             return Ok(Some(profile));
         }
-        let Some(profile) = migrate::import(&self.legacy, self)? else {
-            return Ok(None);
-        };
-        write(dir, &profile)?;
-        if read(dir)?.as_ref() != Some(&profile) {
-            return Err(invalid("imported profile did not survive a read back"));
-        }
-        Ok(Some(profile))
+        Ok(None)
     }
 }
 
@@ -258,4 +252,39 @@ pub(crate) fn epoch(value: &Value) -> io::Result<Option<u64>> {
         .as_u64()
         .map(Some)
         .ok_or_else(|| invalid("malformed token expiry"))
+}
+
+fn destination_key(parent_id: &str, name: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    hash.update(parent_id.as_bytes());
+    hash.update([0]);
+    hash.update(name.as_bytes());
+    hash.finalize()
+        .iter()
+        .take(16)
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn store(home: &Path) -> Store {
+        Store::new(&Paths::resolve(home, None, None), "default")
+    }
+
+    #[test]
+    fn a_folder_lock_excludes_another_holder_until_it_is_released() {
+        let home = tempfile::tempdir().unwrap();
+        let store = store(home.path());
+        let lock = store.folder_lock("parent-id", "new-folder").unwrap();
+        let refused = store.try_folder_lock("parent-id", "new-folder").err().unwrap();
+        assert_eq!(refused.kind(), io::ErrorKind::WouldBlock);
+        // A different folder name is a different lock.
+        let _other = store.try_folder_lock("parent-id", "other-folder").unwrap();
+        drop(lock);
+        let _again = store.try_folder_lock("parent-id", "new-folder").unwrap();
+    }
 }
