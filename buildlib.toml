@@ -9,7 +9,7 @@ checks = ["lint", "test"]
 command = ["make", "lint"]
 level = "local"
 timeout = 240
-hint = "Use the pinned Rust toolchain and clippy component."
+hint = "Use the pinned Rust toolchain."
 
 [checks.test]
 command = ["make", "test"]

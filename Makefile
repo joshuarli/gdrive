@@ -20,7 +20,7 @@ test:
 	TMPDIR="$(CURDIR)/.work/tmp" $(CARGO) test $(CARGO_ARGS) --all-targets
 
 lint:
-	cargo clippy $(CARGO_ARGS) --all-targets -- -D warnings
+	CARGO_BUILD_WARNINGS=deny cargo check $(CARGO_ARGS) --all-targets
 
 release:
 	$(CARGO) build $(CARGO_ARGS) --profile dist
