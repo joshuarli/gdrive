@@ -68,6 +68,8 @@ An interrupted process dies by the signal and prints nothing.
   object ID.
 - Repeating a successful copy writes nothing. Repeating an interrupted upload continues after the
   last byte Drive confirmed, unless the source changed.
+- A source that changes while it is sent never replaces or creates the Drive file. The command
+  fails with `local`, and running it again sends the new content.
 - A download appears at its destination only once verified, with mode 0600.
 - A tree is enumerated completely before its first write. Unreadable directories, symbolic links
   and names that cannot be represented fail the command with nothing changed.

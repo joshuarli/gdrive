@@ -130,6 +130,26 @@ fn an_interrupted_upload_never_blocks_different_content_or_a_trashed_file() {
 }
 
 #[test]
+fn a_source_that_changes_while_it_is_sent_never_reaches_drive() {
+    let host = Host::new();
+    let old = host.state().add("root-id", "db", BINARY, b"last good backup");
+    let (before, after) = (vec![1; CHUNK + 9], vec![2; CHUNK + 9]);
+    for (name, options) in [("db", &["--overwrite"][..]), ("new", &[])] {
+        let source = host.write(name, &before);
+        host.state().rewrite_source = Some((source, after.clone()));
+        let args = [&["cp", name, "drive://archives/"], options].concat();
+        let failed = host.run(&args, 9);
+        assert_eq!(failed["error"]["category"], "local");
+        assert_eq!(host.state().object(&old).bytes, b"last good backup");
+        assert!(host.state().named("new").is_empty());
+        let copied = host.run(&args, 0);
+        let id = copied["result"]["id"].as_str().unwrap();
+        assert!(host.state().object(id).bytes == after);
+        host.state().object(id).bytes = b"last good backup".to_vec();
+    }
+}
+
+#[test]
 fn trees_copy_both_ways_and_sync_never_deletes() {
     let host = Host::new();
     host.write("tree/b", b"b");

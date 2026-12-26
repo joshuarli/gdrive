@@ -263,10 +263,7 @@ fn drive(
                 {
                     return Ok(result);
                 }
-                let mut next = receipt.clone();
-                next.session = None;
-                next.committed = 0;
-                save(store, receipt, next)?;
+                restart(store, receipt)?;
             }
         }
     }
@@ -291,17 +288,30 @@ fn drive(
         }
     }
     let mut buffer = vec![0; CHUNK];
+    // The source was hashed first and is read again here, so it may have
+    // changed in between. The last chunk commits the object, over a good older
+    // one when replacing, so send it only if the bytes add up to that hash.
+    let mut sent = Sha256::new();
+    source.seek(SeekFrom::Start(0)).map_err(|_| Error::Io)?;
+    hash(&mut Read::take(&mut *source, receipt.committed), &mut sent)?;
     while receipt.committed < receipt.object.bytes {
         let start = receipt.committed;
         let count = (receipt.object.bytes - start).min(CHUNK as u64) as usize;
         source.seek(SeekFrom::Start(start)).map_err(|_| Error::Io)?;
-        source.read_exact(&mut buffer[..count]).map_err(|e| {
-            if e.kind() == io::ErrorKind::UnexpectedEof {
-                Error::ChangedSource
-            } else {
-                Error::Io
+        let changed = match source.read_exact(&mut buffer[..count]) {
+            Ok(()) if start + count as u64 == receipt.object.bytes => {
+                let mut whole = sent.clone();
+                whole.update(&buffer[..count]);
+                <[u8; 32]>::from(whole.finalize()) != receipt.object.sha256
             }
-        })?;
+            Ok(()) => false,
+            Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => true,
+            Err(_) => return Err(Error::Io),
+        };
+        if changed {
+            restart(store, receipt)?;
+            return Err(Error::ChangedSource);
+        }
         let session = receipt.session.as_deref().ok_or(Error::InvalidReply)?;
         match provider.send(session, start, receipt.object.bytes, &buffer[..count])? {
             Ack::Pending(end) => {
@@ -311,6 +321,7 @@ fn drive(
                 if end == start {
                     return Err(Error::Retryable);
                 }
+                sent.update(&buffer[..(end - start) as usize]);
                 advance(store, receipt, end)?;
             }
             Ack::Complete => return reconcile(provider, store, receipt)?.ok_or(Error::Unverified),
@@ -352,6 +363,14 @@ fn advance(store: &mut impl Checkpoint, receipt: &mut Receipt, end: u64) -> Resu
     Ok(())
 }
 
+/// Forget the session, so that the next attempt sends every byte again.
+fn restart(store: &mut impl Checkpoint, receipt: &mut Receipt) -> Result<(), Error> {
+    let mut next = receipt.clone();
+    next.session = None;
+    next.committed = 0;
+    save(store, receipt, next)
+}
+
 fn save(store: &mut impl Checkpoint, receipt: &mut Receipt, next: Receipt) -> Result<(), Error> {
     store.save(&next).map_err(|_| Error::Checkpoint)?;
     *receipt = next;
@@ -362,21 +381,26 @@ fn save(store: &mut impl Checkpoint, receipt: &mut Receipt, next: Receipt) -> Re
 /// digest without starting a transfer use this instead of hashing twice.
 pub fn identity(source: &mut (impl Read + Seek)) -> Result<Identity, Error> {
     source.seek(SeekFrom::Start(0)).map_err(|_| Error::Io)?;
+    let mut digest = Sha256::new();
+    let bytes = hash(source, &mut digest)?;
+    Ok(Identity {
+        bytes,
+        sha256: digest.finalize().into(),
+    })
+}
+
+/// Add everything left in `source` to `digest` and return its length.
+fn hash(source: &mut impl Read, digest: &mut Sha256) -> Result<u64, Error> {
     let mut buffer = [0; 64 * 1024];
-    let mut hash = Sha256::new();
     let mut bytes = 0u64;
     loop {
         let n = source.read(&mut buffer).map_err(|_| Error::Io)?;
         if n == 0 {
-            break;
+            return Ok(bytes);
         }
         bytes = bytes.checked_add(n as u64).ok_or(Error::Io)?;
-        hash.update(&buffer[..n]);
+        digest.update(&buffer[..n]);
     }
-    Ok(Identity {
-        bytes,
-        sha256: hash.finalize().into(),
-    })
 }
 
 fn valid_id(id: &str) -> bool {

@@ -43,6 +43,8 @@ pub struct State {
     pub account: String,
     /// Accept this many media chunks, then answer 503 until reset.
     pub chunk_budget: Option<usize>,
+    /// Write these bytes into this file when the first media chunk arrives.
+    pub rewrite_source: Option<(PathBuf, Vec<u8>)>,
     /// Answer every Drive request for a name starting with this with 503.
     pub broken_prefix: Option<&'static str>,
     /// Send half of any download, then hold the connection open.
@@ -104,6 +106,7 @@ impl Host {
             refresh_error: None,
             account: ACCOUNT.into(),
             chunk_budget: None,
+            rewrite_source: None,
             broken_prefix: None,
             stall_downloads: false,
             trash_error: None,
@@ -521,6 +524,9 @@ fn media(state: &mut State, request: &Request) -> (u16, Option<String>) {
         let bytes = &mut state.sessions[index].target.bytes;
         assert_eq!(start, bytes.len(), "client skipped or replayed bytes");
         bytes.extend_from_slice(&request.body);
+        if let Some((path, bytes)) = state.rewrite_source.take() {
+            std::fs::write(path, bytes).unwrap();
+        }
     }
     let received = state.sessions[index].target.bytes.len();
     if received < total {
