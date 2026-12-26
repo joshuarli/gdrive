@@ -162,6 +162,19 @@ fn explicit_text_routes_failure_to_stderr() {
 }
 
 #[test]
+fn a_reader_that_closed_standard_error_does_not_change_the_exit_code() {
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let status = Cli::new()
+        .command(&["stat", "drive://archives/file", "--output", "text"])
+        .stdout(std::process::Stdio::null())
+        .stderr(writer)
+        .status()
+        .unwrap();
+    assert_eq!(status.code(), Some(4));
+}
+
+#[test]
 fn help_is_complete_offline_and_the_same_for_a_bare_invocation() {
     let cli = Cli::new();
     let help = cli.text(&["--help"]);
