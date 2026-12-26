@@ -339,6 +339,28 @@ fn roots_bind_once_and_survive_a_dry_run() {
 }
 
 #[test]
+fn concurrent_commands_create_one_new_root() {
+    let host = Host::new();
+    let args = ["mb", "drive://media"];
+    for round in 0..10 {
+        let alias = format!("drive://media{round}");
+        let children: Vec<_> = (0..4)
+            .map(|_| {
+                host.command(&["mb", &alias])
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped())
+                    .spawn()
+                    .unwrap()
+            })
+            .collect();
+        for child in children {
+            parsed(&child.wait_with_output().unwrap(), &args, 0);
+        }
+        assert_eq!(host.state().named(&alias["drive://".len()..]).len(), 1);
+    }
+}
+
+#[test]
 fn interrupt_kills_a_download_without_publishing_and_the_rerun_cleans_up() {
     let host = Host::new();
     host.state().add("root-id", "file", BINARY, &[7; 100_000]);
