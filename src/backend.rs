@@ -281,11 +281,25 @@ impl Live {
             Some(file) => (file, Action::Bind),
             None if dry_run => (File::planned_folder(&alias), Action::Create),
             None => {
-                let id = connection
-                    .google
-                    .create_folder(&alias, "")
-                    .map_err(upload_failure)?;
-                (bound_folder(&mut connection.drive, &id)?, Action::Create)
+                let _lock = connection
+                    .store
+                    .folder_lock("root", &alias)
+                    .map_err(folder_lock_failure)?;
+                // Another process may have created it while this one waited.
+                let created = connection
+                    .drive
+                    .find_root_folder(&alias)
+                    .map_err(Failure::Drive)?;
+                match created {
+                    Some(file) => (file, Action::Bind),
+                    None => {
+                        let id = connection
+                            .google
+                            .create_folder(&alias, "")
+                            .map_err(upload_failure)?;
+                        (bound_folder(&mut connection.drive, &id)?, Action::Create)
+                    }
+                }
             }
         };
         if !dry_run {
@@ -536,6 +550,10 @@ impl Connection {
         };
         Ok(Success::List(entries))
     }
+}
+
+pub(crate) fn folder_lock_failure(_: io::Error) -> Failure {
+    Failure::Local("cannot lock folder creation in the local state directory")
 }
 
 pub(crate) fn upload_failure(error: crate::upload::Error) -> Failure {

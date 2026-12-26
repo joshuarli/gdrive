@@ -43,6 +43,10 @@ pub struct State {
     pub account: String,
     /// Accept this many media chunks, then answer 503 until reset.
     pub chunk_budget: Option<usize>,
+    /// Write these bytes into this file when the first media chunk arrives.
+    pub rewrite_source: Option<(PathBuf, Vec<u8>)>,
+    /// Answer every request to a session opened before now with this status.
+    pub dead_sessions: Option<(usize, u16)>,
     /// Answer every Drive request for a name starting with this with 503.
     pub broken_prefix: Option<&'static str>,
     /// Send half of any download, then hold the connection open.
@@ -75,6 +79,11 @@ impl State {
         self.objects.iter_mut().find(|o| o.id == id).unwrap()
     }
 
+    /// Refuse every session opened so far with `status`.
+    pub fn end_sessions(&mut self, status: u16) {
+        self.dead_sessions = Some((self.sessions.len(), status));
+    }
+
     pub fn writes(&self) -> usize {
         self.requests
             .iter()
@@ -104,6 +113,8 @@ impl Host {
             refresh_error: None,
             account: ACCOUNT.into(),
             chunk_budget: None,
+            rewrite_source: None,
+            dead_sessions: None,
             broken_prefix: None,
             stall_downloads: false,
             trash_error: None,
@@ -511,6 +522,11 @@ fn media(state: &mut State, request: &Request) -> (u16, Option<String>) {
     let (span, total) = range.strip_prefix("bytes ").unwrap().split_once('/').unwrap();
     let total: usize = total.parse().unwrap();
     let index = state.sessions.iter().position(|s| s.id == upload).unwrap();
+    if let Some((count, status)) = state.dead_sessions
+        && index < count
+    {
+        return (status, None);
+    }
     if span != "*" {
         if state.chunk_budget == Some(0) {
             return (503, None);
@@ -521,6 +537,9 @@ fn media(state: &mut State, request: &Request) -> (u16, Option<String>) {
         let bytes = &mut state.sessions[index].target.bytes;
         assert_eq!(start, bytes.len(), "client skipped or replayed bytes");
         bytes.extend_from_slice(&request.body);
+        if let Some((path, bytes)) = state.rewrite_source.take() {
+            std::fs::write(path, bytes).unwrap();
+        }
     }
     let received = state.sessions[index].target.bytes.len();
     if received < total {

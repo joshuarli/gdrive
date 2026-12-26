@@ -130,6 +130,42 @@ fn an_interrupted_upload_never_blocks_different_content_or_a_trashed_file() {
 }
 
 #[test]
+fn a_source_that_changes_while_it_is_sent_never_reaches_drive() {
+    let host = Host::new();
+    let old = host.state().add("root-id", "db", BINARY, b"last good backup");
+    let (before, after) = (vec![1; CHUNK + 9], vec![2; CHUNK + 9]);
+    for (name, options) in [("db", &["--overwrite"][..]), ("new", &[])] {
+        let source = host.write(name, &before);
+        host.state().rewrite_source = Some((source, after.clone()));
+        let args = [&["cp", name, "drive://archives/"], options].concat();
+        let failed = host.run(&args, 9);
+        assert_eq!(failed["error"]["category"], "local");
+        assert_eq!(host.state().object(&old).bytes, b"last good backup");
+        assert!(host.state().named("new").is_empty());
+        let copied = host.run(&args, 0);
+        let id = copied["result"]["id"].as_str().unwrap();
+        assert!(host.state().object(id).bytes == after);
+        host.state().object(id).bytes = b"last good backup".to_vec();
+    }
+}
+
+#[test]
+fn an_upload_restarts_when_drive_refuses_its_old_session() {
+    for (index, status) in [400, 403, 410, 412].into_iter().enumerate() {
+        let host = Host::new();
+        let bytes = vec![index as u8; CHUNK + 1];
+        host.write("large", &bytes);
+        host.state().chunk_budget = Some(1);
+        let copy = ["cp", "large", "drive://archives/"];
+        host.run(&copy, 7);
+        host.state().chunk_budget = None;
+        host.state().end_sessions(status);
+        host.run(&copy, 0);
+        assert!(host.state().named("large")[0].bytes == bytes);
+    }
+}
+
+#[test]
 fn trees_copy_both_ways_and_sync_never_deletes() {
     let host = Host::new();
     host.write("tree/b", b"b");
@@ -300,6 +336,28 @@ fn roots_bind_once_and_survive_a_dry_run() {
         host.run(&["auth", "status"], 0)["result"]["roots"],
         json!(["archives", "media", "existing"])
     );
+}
+
+#[test]
+fn concurrent_commands_create_one_new_root() {
+    let host = Host::new();
+    let args = ["mb", "drive://media"];
+    for round in 0..10 {
+        let alias = format!("drive://media{round}");
+        let children: Vec<_> = (0..4)
+            .map(|_| {
+                host.command(&["mb", &alias])
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped())
+                    .spawn()
+                    .unwrap()
+            })
+            .collect();
+        for child in children {
+            parsed(&child.wait_with_output().unwrap(), &args, 0);
+        }
+        assert_eq!(host.state().named(&alias["drive://".len()..]).len(), 1);
+    }
 }
 
 #[test]

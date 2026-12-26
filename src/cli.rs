@@ -607,16 +607,33 @@ fn profile_name(value: OsString) -> Result<String, &'static str> {
         .ok_or("a profile name uses ASCII letters, digits, '-', '_' and '.', starting with a letter or digit")
 }
 
+/// Standard error only explains a failure. Nobody may be reading it, and that
+/// must not hide the exit code or the rest of standard output.
+struct Notes<W>(W);
+
+impl<W: Write> Write for Notes<W> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let _ = self.0.write_all(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        let _ = self.0.flush();
+        Ok(())
+    }
+}
+
 /// Run one command. `connect` builds the backend for the selected profile and
 /// is not called for help, version or usage errors.
 pub fn run(
     args: impl IntoIterator<Item = OsString>,
     default_profile: Option<OsString>,
     mut stdout: impl Write,
-    mut stderr: impl Write,
+    stderr: impl Write,
     terminal: bool,
     connect: impl FnOnce(String) -> Result<Live, Failure>,
 ) -> io::Result<u8> {
+    let mut stderr = Notes(stderr);
     let mut flags = Flags::default();
     let parsed = parse(lexopt::Parser::from_args(args), &mut flags);
     let output = flags.output.unwrap_or(if terminal {

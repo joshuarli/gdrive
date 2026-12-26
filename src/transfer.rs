@@ -2,7 +2,7 @@
 //! write, so an unreadable directory or unsafe name fails with nothing changed.
 //! After that, each file reports its own outcome.
 
-use crate::backend::{Connection, upload_failure};
+use crate::backend::{Connection, folder_lock_failure, upload_failure};
 use crate::cli::{Action, BatchEntry, Failure, Item, Success};
 use crate::copy::{self, Admission};
 use crate::drive::{self, Error as DriveError, File, Kind, Root, Verifier};
@@ -616,10 +616,6 @@ fn open_checkpoint(path: &Path) -> Result<DiskCheckpoint, Failure> {
             checkpoint_failure(error)
         }
     })
-}
-
-fn folder_lock_failure(_: io::Error) -> Failure {
-    Failure::Local("cannot lock folder creation in the local state directory")
 }
 
 fn checkpoint_failure(_: io::Error) -> Failure {

@@ -68,9 +68,14 @@ An interrupted process dies by the signal and prints nothing.
   object ID.
 - Repeating a successful copy writes nothing. Repeating an interrupted upload continues after the
   last byte Drive confirmed, unless the source changed.
+- An upload stores the content the source had when the command read it first. When the source loses
+  that content while it is sent, the command fails with `local` and the Drive file stays as it
+  was. Run it again to send the new content.
 - A download appears at its destination only once verified, with mode 0600.
 - A tree is enumerated completely before its first write. Unreadable directories, symbolic links
   and names that cannot be represented fail the command with nothing changed.
+- A tree copy transfers files. A folder without any files is not created at the destination, and
+  the result does not mention it.
 - A tree copy continues past a failed file. It stops early after an authentication or quota
   failure, or three retryable failures in a row.
 - `rm` and `rb` only move objects to Drive's trash. `verified` then means Drive reported that exact

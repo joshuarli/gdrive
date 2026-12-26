@@ -276,6 +276,9 @@ impl<W: Wire> Provider for Google<W> {
     fn probe(&mut self, session: &str, total: u64) -> Result<Ack, Error> {
         check_session_any(session, &self.upload)?;
         let reply = self.send_request(put(session, format!("bytes */{total}"), &[]))?;
+        if session_is_dead(&reply) {
+            return Ok(Ack::Expired);
+        }
         decode_ack(reply, total)
     }
 
@@ -453,6 +456,24 @@ pub(crate) fn quota_exceeded(body: &[u8]) -> bool {
                 | "teamDriveFileLimitExceeded"
         )
     })
+}
+
+/// Whether a status query says that this session will never take another byte.
+/// The object needs a new session then; asking the old one again would fail
+/// the same way on every later run.
+fn session_is_dead(reply: &Reply) -> bool {
+    match reply.status {
+        401 | 408 | 429 => false,
+        403 => {
+            !rate_limited(&reply.body)
+                && !quota_exceeded(&reply.body)
+                && !reasons(&reply.body)
+                    .iter()
+                    .any(|reason| reason == "insufficientPermissions")
+        }
+        400..=499 => true,
+        _ => false,
+    }
 }
 
 fn decode_ack(reply: Reply, total: u64) -> Result<Ack, Error> {
