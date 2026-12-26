@@ -150,6 +150,22 @@ fn a_source_that_changes_while_it_is_sent_never_reaches_drive() {
 }
 
 #[test]
+fn an_upload_restarts_when_drive_refuses_its_old_session() {
+    for (index, status) in [400, 403, 410, 412].into_iter().enumerate() {
+        let host = Host::new();
+        let bytes = vec![index as u8; CHUNK + 1];
+        host.write("large", &bytes);
+        host.state().chunk_budget = Some(1);
+        let copy = ["cp", "large", "drive://archives/"];
+        host.run(&copy, 7);
+        host.state().chunk_budget = None;
+        host.state().end_sessions(status);
+        host.run(&copy, 0);
+        assert!(host.state().named("large")[0].bytes == bytes);
+    }
+}
+
+#[test]
 fn trees_copy_both_ways_and_sync_never_deletes() {
     let host = Host::new();
     host.write("tree/b", b"b");

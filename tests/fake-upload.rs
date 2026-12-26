@@ -284,6 +284,28 @@ fn expired_session_reuses_reserved_id_only_after_reconciliation() {
 }
 
 #[test]
+fn bytes_that_drive_lost_are_sent_again() {
+    let data = snapshot();
+    let mut local = Cursor::new(data.clone());
+    let mut provider = Fake {
+        drop_at: Some(CHUNK as u64),
+        ..Fake::default()
+    };
+    let mut store = Memory::default();
+    let intent = intent();
+    let mut receipt = prepare(&mut provider, &mut store, intent.clone(), &mut local).unwrap();
+    assert_eq!(
+        resume(&mut provider, &mut store, &mut receipt, &intent, &mut local),
+        Err(Error::Retryable)
+    );
+    assert_eq!(receipt.committed(), CHUNK as u64);
+    provider.pending.truncate(5);
+    resume(&mut provider, &mut store, &mut receipt, &intent, &mut local).unwrap();
+    assert_eq!(provider.committed_starts[..3], [0, CHUNK as u64, 5]);
+    assert_eq!(provider.archives.unwrap().1, data);
+}
+
+#[test]
 fn failed_checkpoint_changed_input_or_wrong_scope_cannot_send_media() {
     let data = snapshot();
     let mut local = Cursor::new(data.clone());

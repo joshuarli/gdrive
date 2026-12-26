@@ -251,8 +251,10 @@ fn drive(
     if let Some(session) = receipt.session.as_deref() {
         match provider.probe(session, receipt.object.bytes)? {
             Ack::Complete => return reconcile(provider, store, receipt)?.ok_or(Error::Unverified),
+            // Fewer bytes than before is possible when Drive lost some. They
+            // are sent again, and the hash of the whole object decides.
             Ack::Pending(position) => {
-                if position < receipt.committed || position > receipt.object.bytes {
+                if position > receipt.object.bytes {
                     return Err(Error::InvalidReply);
                 }
                 advance(store, receipt, position)?;
