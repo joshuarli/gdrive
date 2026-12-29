@@ -1,5 +1,5 @@
 Prefix: GDRV
-Next: 9
+Next: 12
 
 ### GDRV-4 · P4 · Clear the remaining fleet lint findings
 
@@ -30,3 +30,33 @@ Open choices for the owner:
 
 - `gdrive cp LINK drive://...` uploads the file that a symbolic link points to, though the README says that copying refuses links. Trees do refuse them.
 - `gdrive sync` uploads a `.gdrive-*.partial` file that a killed download left in the folder.
+
+### GDRV-9 · P4 · Decide direct symbolic link copy semantics
+
+- **Area:** Copy
+- **Where:** README.md; copy implementation
+- **Blocked by:** owner: decision:GDRV-9/symlink
+- **Problem:** A direct symbolic link is followed even though the documented copy contract refuses links. The handoff records the choice; the fleet mission remains stopped.
+- **Recommendation:** Keep the existing stop until the owner decides.
+- **Fix with:** none
+- **Effort:** S
+
+### GDRV-10 · P4 · Decide whether sync uploads interrupted download files
+
+- **Area:** Sync
+- **Where:** sync implementation
+- **Blocked by:** owner: decision:GDRV-10/partial
+- **Problem:** Sync uploads `.gdrive-*.partial` files left by killed downloads. The handoff records the choice; the fleet mission remains stopped.
+- **Recommendation:** Keep the existing stop until the owner decides.
+- **Fix with:** none
+- **Effort:** S
+
+### GDRV-11 · P4 · Decide release after macOS qualification
+
+- **Area:** Release
+- **Where:** docs/development.md
+- **Blocked by:** owner: decision:GDRV-11/release
+- **Problem:** The handoff reserves the release choice to the owner after macOS qualification. A real Drive qualification requires separate approval.
+- **Recommendation:** Qualify the exact candidate before requesting a release decision.
+- **Fix with:** none
+- **Effort:** S
