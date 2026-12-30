@@ -8,7 +8,7 @@ work.
   depend on it, so change it deliberately.
 - [Design](docs/design.md): state files, resumable uploads, and what gdrive will not become.
 - [Development](docs/development.md): build, test, release and live qualification.
-- [TODO.md](TODO.md): open work.
+- [work/tickets](work/tickets): open work.
 
 Rules:
 

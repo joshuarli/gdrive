@@ -1,0 +1,19 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "joshuarli/gdrive",
+    "id": "GDRV-11"
+  },
+  "title": "Decide release after macOS qualification",
+  "priority": "P4",
+  "state": "open",
+  "problem": "The handoff reserves the release choice to the owner after macOS qualification. A real Drive qualification requires separate approval.",
+  "recommendation": "Qualify the exact candidate before requesting a release decision.",
+  "scope": [
+    "docs/development.md"
+  ],
+  "decision_ids": [
+    "GDRV-11/release"
+  ]
+}

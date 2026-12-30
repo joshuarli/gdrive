@@ -1,0 +1,19 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "joshuarli/gdrive",
+    "id": "GDRV-9"
+  },
+  "title": "Decide direct symbolic link copy semantics",
+  "priority": "P4",
+  "state": "open",
+  "problem": "A direct symbolic link is followed even though the documented copy contract refuses links. The handoff records the choice; the fleet mission remains stopped. Where: README.md; copy implementation.",
+  "recommendation": "Keep the existing stop until the owner decides.",
+  "scope": [
+    "README.md"
+  ],
+  "decision_ids": [
+    "GDRV-9/symlink"
+  ]
+}

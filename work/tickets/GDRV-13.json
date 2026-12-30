@@ -1,0 +1,21 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "joshuarli/gdrive",
+    "id": "GDRV-13"
+  },
+  "title": "A resumed upload could store a mix of two file versions",
+  "priority": "P3",
+  "state": "open",
+  "problem": "Found by reading only. An upload that is killed after the file changed, then resumed after the file returned to its first content, could store parts of both. The killed command had not reported success.",
+  "recommendation": "Reproduce it against the stand-in Drive first. If it is real, bind the resumed session to evidence that every part sent came from the current content.",
+  "done_when": [
+    "A test reproduces the case, or the ticket records why it cannot happen.",
+    "Resume never reports success for mixed content."
+  ],
+  "scope": [
+    "src/upload.rs",
+    "src/upload"
+  ]
+}
