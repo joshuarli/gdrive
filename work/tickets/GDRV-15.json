@@ -1,0 +1,22 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "joshuarli/gdrive",
+    "id": "GDRV-15"
+  },
+  "title": "Publish the first real Letterboxd archive snapshot",
+  "priority": "P3",
+  "state": "open",
+  "problem": "The snapshot path was proved live on release-40673b90 with a made-up archive. Nobody has chosen the profile and the alias for the real one.",
+  "recommendation": "Name both now. Publish after the release in GDRV-11 has qualified.",
+  "done_when": [
+    "The first real snapshot is published under the chosen profile and alias, and a verified restore matches it."
+  ],
+  "scope": [
+    "docs/roadmap.md"
+  ],
+  "decision_ids": [
+    "GDRV-15/letterboxd"
+  ]
+}
