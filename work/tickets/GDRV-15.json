@@ -18,5 +18,11 @@
   ],
   "decision_ids": [
     "GDRV-15/letterboxd"
+  ],
+  "depends_on": [
+    {
+      "repo": "joshuarli/gdrive",
+      "id": "GDRV-11"
+    }
   ]
 }
