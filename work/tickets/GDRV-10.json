@@ -1,0 +1,16 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "joshuarli/gdrive",
+    "id": "GDRV-10"
+  },
+  "title": "Decide whether sync uploads interrupted download files",
+  "priority": "P4",
+  "state": "open",
+  "problem": "Sync uploads `.gdrive-*.partial` files left by killed downloads. The handoff records the choice; the fleet mission remains stopped. Where: sync implementation.",
+  "recommendation": "Keep the existing stop until the owner decides.",
+  "decision_ids": [
+    "GDRV-10/partial"
+  ]
+}

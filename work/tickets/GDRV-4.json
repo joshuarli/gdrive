@@ -1,0 +1,19 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "joshuarli/gdrive",
+    "id": "GDRV-4"
+  },
+  "title": "Clear the remaining fleet lint findings",
+  "priority": "P4",
+  "state": "open",
+  "problem": "`repomod lint --repo joshuarli/gdrive` still reports no shared compile cache, macOS tests that run with network access, and a release contract it does not recognize because the build runs inside `make`.",
+  "recommendation": "Apply the fleet fixers one rule at a time. Check the result with a dispatched release, because the release workflow does not run on pull requests.",
+  "scope": [
+    ".github/workflows",
+    "Makefile",
+    "README.md",
+    "docs/development.md"
+  ]
+}

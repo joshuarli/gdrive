@@ -1,0 +1,21 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "joshuarli/gdrive",
+    "id": "GDRV-14"
+  },
+  "title": "Two profiles for one account do not share the upload lock",
+  "priority": "P4",
+  "state": "open",
+  "problem": "Found by reading only. Two profiles for one Google account on one machine use separate upload locks, so both can create the same file.",
+  "recommendation": "Reproduce it against the stand-in Drive, then key the lock by account or document the limit.",
+  "done_when": [
+    "Two profiles for one account cannot create the same file twice, or the CLI contract states the limit."
+  ],
+  "scope": [
+    "src/profile.rs",
+    "src/transfer.rs",
+    "docs/cli-contract.md"
+  ]
+}

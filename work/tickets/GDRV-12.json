@@ -1,0 +1,22 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "joshuarli/gdrive",
+    "id": "GDRV-12"
+  },
+  "title": "Two commands can create the same folder twice after a kill",
+  "priority": "P3",
+  "state": "open",
+  "problem": "A new folder can appear twice on Drive when a command is killed while creating it and another command starts at that moment (1 of 700 random runs). Later commands report `conflict` until one of the two is in the trash.",
+  "recommendation": "Find the window between the create request and its record, and make the next command recognize the folder the killed command made.",
+  "done_when": [
+    "The random run that produced the duplicate no longer does.",
+    "A later command finds one folder and does not report `conflict`."
+  ],
+  "scope": [
+    "src/copy.rs",
+    "src/drive.rs",
+    "src/transfer.rs"
+  ]
+}
