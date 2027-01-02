@@ -1,6 +1,9 @@
 # Development
 
-Rust is pinned in `rust-toolchain.toml`.
+Rust is pinned in `rust-toolchain.toml`. A macOS build also needs Zig on `PATH`, pinned in
+`.github/tools.lock.json`, to compile the C of `ring`. It needs neither Xcode nor the command line
+tools: it links against the stubs in `sdk/`, which Buildlib's
+[darwin-sdk](https://github.com/laputa-systems/buildlib/blob/main/docs/darwin-sdk.md) writes.
 
 ```sh
 make lint test
