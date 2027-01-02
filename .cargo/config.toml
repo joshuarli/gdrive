@@ -20,13 +20,13 @@ index = "sparse+https://crates.17166969.xyz/current/registry/"
 # `darwin-sdk` command writes sdk/.
 [target.aarch64-apple-darwin]
 linker = "rust-lld"
-rustflags = ["-Clinker-flavor=ld64.lld", "-Clink-args=-platform_version macos 11.0 26.0"]
+rustflags = ["-Clinker-flavor=ld64.lld", "-Clink-args=-platform_version macos 27.0 27.2"]
 
 # Zig compiles the C of `ring`. The `cc` crate passes a target that Zig does not know, so the
 # flags name it again. They turn off a sanitizer whose runtime the stubs lack.
 [env]
 SDKROOT = { value = "sdk", relative = true, force = true }
-MACOSX_DEPLOYMENT_TARGET = "11.0"
+MACOSX_DEPLOYMENT_TARGET = "27.0"
 CC_aarch64_apple_darwin = "zig cc"
 AR_aarch64_apple_darwin = "zig ar"
-CFLAGS_aarch64_apple_darwin = "-target aarch64-macos.11.0 -fno-sanitize=undefined"
+CFLAGS_aarch64_apple_darwin = "-target aarch64-macos.27.0 -fno-sanitize=undefined"
