@@ -108,16 +108,28 @@ impl PrivateDir {
     }
 
     fn acquire(&self, name: &str, operation: FlockOperation) -> io::Result<Lock> {
-        let fd = openat(
-            &self.fd,
-            name,
-            OFlags::RDWR
-                | OFlags::CREATE
-                | OFlags::NONBLOCK
-                | OFlags::NOFOLLOW
-                | OFlags::CLOEXEC,
-            OWNER_FILE,
-        )?;
+        let open = || {
+            openat(
+                &self.fd,
+                name,
+                OFlags::RDWR
+                    | OFlags::CREATE
+                    | OFlags::NONBLOCK
+                    | OFlags::NOFOLLOW
+                    | OFlags::CLOEXEC,
+                OWNER_FILE,
+            )
+        };
+        // macOS reports that the file does not exist when another process creates it at
+        // the same moment. A removed directory reports the same, so stop after a few.
+        let mut fd = open();
+        for _ in 0..8 {
+            if !matches!(fd, Err(Errno::NOENT)) {
+                break;
+            }
+            fd = open();
+        }
+        let fd = fd?;
         check_access(&fd, false)?;
         loop {
             match flock(&fd, operation) {
