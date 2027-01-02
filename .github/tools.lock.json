@@ -1,0 +1,28 @@
+{
+  "schema": 1,
+  "tools": {
+    "zig": {
+      "assets": {
+        "aarch64-apple-darwin": {
+          "name": "zig-0.17.1-aarch64-apple-darwin.tar.xz",
+          "sha256": "2637ff3b770d58a13551b6ce565e450e39b741a6a212b0185ea7c672dd7b6938",
+          "size": 51197064
+        },
+        "aarch64-unknown-linux-musl": {
+          "name": "zig-0.17.1-aarch64-unknown-linux-musl.tar.xz",
+          "sha256": "13053b47187400ea52a0300472000a393602e44b2b8aad257d9ff124bb6a4ee4",
+          "size": 48086468
+        },
+        "x86_64-unknown-linux-musl": {
+          "name": "zig-0.17.1-x86_64-unknown-linux-musl.tar.xz",
+          "sha256": "c0bf503fc51bcc59dd7f058062be3ab2a5081fee60f09dc12048eb465b06b9f0",
+          "size": 51570820
+        }
+      },
+      "product": "zig",
+      "repository": "laputa-systems/zig-build",
+      "tag": "release-0e00b494470e81ec3bb130b45e69a24fedb941e1",
+      "version": "0.17.1"
+    }
+  }
+}

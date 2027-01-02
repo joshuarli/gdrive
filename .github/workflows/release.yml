@@ -82,6 +82,10 @@ jobs:
         with:
           persist-credentials: false
           ref: ${{ github.sha }}
+      - uses: laputa-systems/buildlib/setup@v0.17.0
+        with:
+          tools: zig
+          lock: .github/tools.lock.json
       - name: Test, build and verify the native binary
         run: |
           make test release

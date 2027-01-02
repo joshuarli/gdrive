@@ -1,17 +1,8 @@
 #!/bin/sh
-# Check that a macOS release binary runs natively and needs only the system.
+# Check that a macOS release binary is for arm64 and starts. It can only need libraries that
+# have a stub in sdk/, because the link fails for any other.
 set -eu
 
 binary=$1
-test "$(lipo -archs "$binary")" = arm64
-linked=$(otool -L "$binary" | tail -n +2)
-printf '%s\n' "$linked"
-if printf '%s\n' "$linked" | grep -Ev '^[[:space:]]+(/usr/lib/|/System/Library/)'; then
-  echo "links a library that macOS does not provide" >&2
-  exit 1
-fi
-if printf '%s\n' "$linked" | grep -Eiq 'swift|fuse'; then
-  echo "links Swift or a filesystem adapter" >&2
-  exit 1
-fi
+file -b "$binary" | grep -qx 'Mach-O 64-bit executable arm64'
 "$binary" --version

@@ -14,3 +14,19 @@ rustflags = ["-C", "link-self-contained=yes", "-C", "target-feature=+crt-static"
 
 [registries.mycrates]
 index = "sparse+https://crates.17166969.xyz/current/registry/"
+
+# macOS builds need neither Xcode nor the command line tools. They link with the lld that
+# ships with Rust, against stubs of the system symbols that owned programs import. Buildlib's
+# `darwin-sdk` command writes sdk/.
+[target.aarch64-apple-darwin]
+linker = "rust-lld"
+rustflags = ["-Clinker-flavor=ld64.lld", "-Clink-args=-platform_version macos 11.0 26.0"]
+
+# Zig compiles the C of `ring`. The `cc` crate passes a target that Zig does not know, so the
+# flags name it again. They turn off a sanitizer whose runtime the stubs lack.
+[env]
+SDKROOT = { value = "sdk", relative = true, force = true }
+MACOSX_DEPLOYMENT_TARGET = "11.0"
+CC_aarch64_apple_darwin = "zig cc"
+AR_aarch64_apple_darwin = "zig ar"
+CFLAGS_aarch64_apple_darwin = "-target aarch64-macos.11.0 -fno-sanitize=undefined"
